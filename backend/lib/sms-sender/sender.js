@@ -68,10 +68,11 @@ const sendSMS = async (to, message, variables = {}) => {
   }
 };
 
-/** Send 4-digit login OTP via MSG91 OTP API (not Flow API) */
+/** Send 4-digit login OTP via MSG91 Flow API (matching SMS > Templates ##OTP##) */
 const sendLoginOtpSms = async (to, otp) => {
   const authKey = process.env.MSG91_AUTH_KEY;
-  const templateId = process.env.MSG91_OTP_TEMPLATE_ID;
+  const templateId = process.env.MSG91_OTP_TEMPLATE_ID || process.env.MSG91_TEMPLATE_ID;
+  const senderId = process.env.MSG91_SENDER_ID || "AQUFRM";
 
   if (!authKey || !templateId) {
     console.warn("\n==================================================");
@@ -90,17 +91,24 @@ const sendLoginOtpSms = async (to, otp) => {
       mobile = mobile.replace(/^0+/, "");
     }
 
-    const payload = {
-      template_id: templateId,
-      mobile,
-      otp: String(otp),
-      otp_length: 4,
-      otp_expiry: 10,
-    };
-
     console.log(`[MSG91] Sending login OTP to ${mobile}...`);
 
-    const response = await axios.post("https://control.msg91.com/api/v5/otp", payload, {
+    // Use Flow API directly - matches template created under MSG91 SMS > Templates
+    const flowPayload = {
+      template_id: templateId,
+      sender: senderId,
+      short_url: "0",
+      recipients: [
+        {
+          mobiles: mobile,
+          OTP: String(otp),
+          otp: String(otp),
+          VAR1: String(otp),
+        },
+      ],
+    };
+
+    const flowResponse = await axios.post("https://api.msg91.com/api/v5/flow/", flowPayload, {
       headers: {
         authkey: authKey,
         "content-type": "application/json",
@@ -108,26 +116,39 @@ const sendLoginOtpSms = async (to, otp) => {
       timeout: 10000,
     });
 
-    const data = response.data || {};
-    const ok = data.type === "success";
-
-    if (ok) {
-      console.log(`[MSG91] Login OTP sent to ${mobile}`, data.request_id || "");
-      return { ok: true, requestId: data.request_id };
+    const flowData = flowResponse.data || {};
+    if (flowData.type === "success") {
+      console.log(`[MSG91] Login OTP Flow SMS sent to ${mobile} | OTP Code: ${otp}`, flowData.request_id || flowData.message || "");
+      return { ok: true, requestId: flowData.request_id || flowData.message };
     }
 
-    console.warn("[MSG91] OTP API failed, trying Flow SMS fallback...");
-    const flowOk = await sendSMS(
+    console.warn("[MSG91] Flow API returned non-success, attempting OTP API fallback:", flowData);
+
+    // Fallback to OTP API if Flow returns non-success
+    const otpPayload = {
+      template_id: templateId,
       mobile,
-      `Your Farmacykart login OTP is ${otp}. Valid for 10 minutes.`,
-      { otp, OTP: otp, VAR1: otp, var: otp, var1: otp }
-    );
-    if (flowOk) {
-      return { ok: true, channel: "flow" };
+      otp: String(otp),
+      otp_length: 4,
+      otp_expiry: 10,
+    };
+
+    const otpResponse = await axios.post("https://control.msg91.com/api/v5/otp", otpPayload, {
+      headers: {
+        authkey: authKey,
+        "content-type": "application/json",
+      },
+      timeout: 10000,
+    });
+
+    const otpData = otpResponse.data || {};
+    if (otpData.type === "success") {
+      console.log(`[MSG91] Login OTP sent via OTP API to ${mobile} | OTP Code: ${otp}`, otpData.request_id || "");
+      return { ok: true, requestId: otpData.request_id };
     }
 
-    console.error("[MSG91] Login OTP API rejected:", JSON.stringify(data, null, 2));
-    return { ok: false, error: data.message || "MSG91 rejected OTP request" };
+    console.error("[MSG91] Login OTP API rejected:", JSON.stringify(otpData, null, 2));
+    return { ok: false, error: otpData.message || flowData.message || "MSG91 rejected OTP request" };
   } catch (error) {
     const detail = error.response?.data || error.message;
     console.error("[MSG91] Login OTP SMS failed:", JSON.stringify(detail, null, 2));

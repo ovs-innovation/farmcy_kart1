@@ -98,6 +98,8 @@ const allowedOrigins = process.env.FRONTEND_URL
     "https://api.farmacykart.com",
     "http://localhost:3000",
     "http://127.0.0.1:3000",
+    "http://localhost:3001",
+    "http://127.0.0.1:3001",
     "http://localhost:4100",
     "http://127.0.0.1:4100",
     "http://localhost:5055",
