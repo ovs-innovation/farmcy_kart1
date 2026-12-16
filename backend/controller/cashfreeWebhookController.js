@@ -1,13 +1,17 @@
 const Order = require("../models/Order");
+const PendingCheckout = require("../models/PendingCheckout");
 const Setting = require("../models/Setting");
 const {
   resolveCashfreeConfig,
   verifyCashfreeWebhookSignature,
+  fetchCashfreeOrder,
+  fetchCashfreeOrderPayments,
 } = require("../lib/cashfree");
+const { persistVerifiedOrderWithStock } = require("./customerOrderController");
 
 /**
  * Handle verified Cashfree Payment Gateway webhooks (HMAC-SHA256).
- * Updates existing matching orders idempotently when payment events arrive.
+ * Updates matching orders idempotently or recovers paid PendingCheckout orders if browser dropped.
  */
 const handleCashfreeWebhook = async (req, res) => {
   try {
@@ -74,10 +78,73 @@ const handleCashfreeWebhook = async (req, res) => {
           }
         );
       }
-    } else if (eventType === "PAYMENT_SUCCESS_WEBHOOK") {
-      console.log(
-        `[Cashfree Webhook] Verified PAYMENT_SUCCESS_WEBHOOK for ${cfOrderId} (awaiting client verification or already handled).`
+      return res.status(200).json({ received: true });
+    }
+
+    if (eventType === "PAYMENT_FAILED_WEBHOOK" || eventType === "PAYMENT_USER_DROPPED_WEBHOOK") {
+      await PendingCheckout.updateOne(
+        { cfOrderId, status: "ACTIVE" },
+        { $set: { status: "FAILED" } }
       );
+      return res.status(200).json({ received: true });
+    }
+
+    if (eventType === "PAYMENT_SUCCESS_WEBHOOK") {
+      const pending = await PendingCheckout.findOne({ cfOrderId });
+      if (!pending || pending.status === "COMPLETED") {
+        return res.status(200).json({ received: true });
+      }
+
+      const cfOrder = await fetchCashfreeOrder(cfOrderId, cashfreeConfig);
+      if (!cfOrder || cfOrder.order_status !== "PAID") {
+        return res.status(200).json({ received: true });
+      }
+
+      const paymentsRes = await fetchCashfreeOrderPayments(cfOrderId, cashfreeConfig).catch(() => []);
+      const cfPayments = Array.isArray(paymentsRes) ? paymentsRes : [];
+      const successPayment = cfPayments.find((p) => p.payment_status === "SUCCESS") || paymentData;
+
+      const paidAmount = Number(cfOrder.order_amount);
+      const expectedTotal = Number(pending.orderPayload?.total);
+      if (!Number.isFinite(paidAmount) || !Number.isFinite(expectedTotal) || Math.abs(paidAmount - expectedTotal) > 0.05) {
+        console.error(`[Cashfree Webhook] Amount mismatch for ${cfOrderId}: paid=${paidAmount}, expected=${expectedTotal}`);
+        return res.status(200).json({ received: true });
+      }
+
+      const newOrderData = {
+        ...pending.orderPayload,
+        user: pending.user,
+        paymentMethod: "Cashfree",
+        paymentStatus: "Paid",
+        paidAt: successPayment?.payment_completion_time
+          ? new Date(successPayment.payment_completion_time)
+          : new Date(),
+        shiprocketSyncStatus: "Pending",
+        cardInfo: {
+          gateway: "Cashfree",
+          environment: cashfreeConfig.env,
+          cashfree_order_id: cfOrderId,
+          cf_order_id: cfOrder.cf_order_id,
+          cf_payment_id: successPayment?.cf_payment_id || paymentData.cf_payment_id,
+          bank_reference: successPayment?.bank_reference || paymentData.bank_reference,
+          payment_group: successPayment?.payment_group || paymentData.payment_group,
+          payment_method: successPayment?.payment_method || paymentData.payment_method,
+          payment_status: cfOrder.order_status,
+          order_amount: paidAmount,
+        },
+      };
+
+      const { order } = await persistVerifiedOrderWithStock({
+        orderData: newOrderData,
+        checkoutRequestId: pending.checkoutRequestId,
+        cfOrderId,
+      });
+
+      await PendingCheckout.updateOne(
+        { cfOrderId },
+        { $set: { status: "COMPLETED", orderId: order._id } }
+      );
+      console.log(`[Cashfree Webhook] Recovered and finalized paid order ${order.invoice || order._id} for ${cfOrderId}`);
     }
 
     return res.status(200).json({ received: true });

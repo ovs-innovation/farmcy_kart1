@@ -186,6 +186,10 @@ const orderSchema = new mongoose.Schema(
   }
 );
 
+// Prevent duplicate order creation for the same payment gateway transaction
+orderSchema.index({ "cardInfo.cashfree_order_id": 1 }, { unique: true, sparse: true });
+orderSchema.index({ "cardInfo.razorpay_payment_id": 1 }, { unique: true, sparse: true });
+
 const Order = mongoose.model(
   "Order",
   orderSchema.plugin(AutoIncrement, {

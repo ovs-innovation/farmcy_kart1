@@ -46,7 +46,7 @@ const searchLimiter = rateLimit({
 });
 
 // ================= EXPORT ROUTE FIRST =================
-router.get("/export/csv", exportProductsCSV);
+router.get("/export/csv", isAuth, isAdmin, exportProductsCSV);
 
 // ================= IMPORT ROUTE =================
 router.post("/import/csv", isAuth, isAdmin, importProductsCSV);

@@ -4,11 +4,13 @@ const Customer = require("../models/Customer");
 const Product = require("../models/Product");
 const { sendEmail } = require("../lib/email-sender/sender");
 const prescriptionStatusEmailBody = require("../lib/email-sender/templates/prescription-status");
+const { resolveActiveAdmin } = require("../config/auth");
 
 // Upload prescription files (accepts already uploaded Cloudinary URLs from frontend)
 const uploadPrescription = async (req, res) => {
   try {
-    const { files, userId, notes } = req.body;
+    const { files, notes } = req.body;
+    const ownerId = req.user?._id || req.body.userId;
 
     if (!files || !Array.isArray(files) || files.length === 0) {
       return res.status(400).json({
@@ -44,7 +46,7 @@ const uploadPrescription = async (req, res) => {
 
     // Create prescription record
     const prescription = new Prescription({
-      user: userId || null,
+      user: ownerId || null,
       files: uploadedFiles,
       notes: notes || "",
       status: "pending",
@@ -54,7 +56,7 @@ const uploadPrescription = async (req, res) => {
 
     // Create Admin Notification
     const notification = new Notification({
-      message: `New Prescription Uploaded by User ${userId || "Guest"}`,
+      message: `New Prescription Uploaded by User ${ownerId || "Guest"}`,
       prescriptionId: prescription._id,
       status: "unread",
       image: uploadedFiles[0].url,
@@ -104,6 +106,14 @@ const getUserPrescriptions = async (req, res) => {
       });
     }
 
+    const isOwner = String(req.user?._id) === String(userId);
+    const isAdminUser = !isOwner && Boolean(await resolveActiveAdmin(req.user));
+    if (!isOwner && !isAdminUser) {
+      return res.status(403).json({
+        message: "Forbidden access to prescriptions.",
+      });
+    }
+
     const prescriptions = await Prescription.find({ user: userId })
       .sort({ createdAt: -1 });
 
@@ -132,6 +142,15 @@ const getPrescriptionById = async (req, res) => {
     if (!prescription) {
       return res.status(404).json({
         message: "Prescription not found",
+      });
+    }
+
+    const ownerId = prescription.user?._id || prescription.user;
+    const isOwner = ownerId && String(ownerId) === String(req.user?._id);
+    const isAdminUser = !isOwner && Boolean(await resolveActiveAdmin(req.user));
+    if (!isOwner && !isAdminUser) {
+      return res.status(403).json({
+        message: "Forbidden access to prescription.",
       });
     }
 
@@ -301,6 +320,15 @@ const deletePrescription = async (req, res) => {
       });
     }
 
+    const ownerId = prescription.user?._id || prescription.user;
+    const isOwner = ownerId && String(ownerId) === String(req.user?._id);
+    const isAdminUser = !isOwner && Boolean(await resolveActiveAdmin(req.user));
+    if (!isOwner && !isAdminUser) {
+      return res.status(403).json({
+        message: "Forbidden access to prescription.",
+      });
+    }
+
     res.status(200).json({
       message: "Prescription deleted successfully",
     });
@@ -317,6 +345,21 @@ const deletePrescription = async (req, res) => {
 const markAsAddedToCart = async (req, res) => {
   try {
     const { id } = req.params;
+
+    const existing = await Prescription.findById(id).select("user");
+    if (!existing) {
+      return res.status(404).json({
+        message: "Prescription not found",
+      });
+    }
+
+    const isOwner = existing.user && String(existing.user) === String(req.user?._id);
+    const isAdminUser = !isOwner && Boolean(await resolveActiveAdmin(req.user));
+    if (!isOwner && !isAdminUser) {
+      return res.status(403).json({
+        message: "Forbidden access to prescription.",
+      });
+    }
 
     const prescription = await Prescription.findByIdAndUpdate(
       id,

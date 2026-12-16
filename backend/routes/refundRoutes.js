@@ -7,13 +7,15 @@ const {
   updateRefundMode,
   deleteRefundReason,
 } = require("../controller/refundController");
-const { isAdmin } = require("../config/auth");
+const { isAuth, isAdmin } = require("../config/auth");
 
-router.post("/add", isAdmin, addRefundReason);
-router.get("/all", isAdmin, getRefundData);
-router.put("/:id", isAdmin, updateRefundReason);
-router.put("/status/:id", isAdmin, updateReasonStatus);
-router.put("/mode/update", isAdmin, updateRefundMode);
-router.delete("/:id", isAdmin, deleteRefundReason);
+router.use(isAuth, isAdmin);
+
+router.post("/add", addRefundReason);
+router.get("/all", getRefundData);
+router.put("/:id", updateRefundReason);
+router.put("/status/:id", updateReasonStatus);
+router.put("/mode/update", updateRefundMode);
+router.delete("/:id", deleteRefundReason);
 
 module.exports = router;

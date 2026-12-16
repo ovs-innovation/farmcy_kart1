@@ -389,6 +389,11 @@ const useCheckoutSubmit = (storeSetting) => {
           toggleCartDrawer();
           return;
         }
+        notifyError(
+          errorData?.message || error?.message || "Unable to verify item stock. Please try again."
+        );
+        setIsCheckoutSubmit(false);
+        return;
       }
 
       const normalizedPaymentMethod = data.paymentMethod === "Cash" ? "COD" : data.paymentMethod;
@@ -760,6 +765,9 @@ const useCheckoutSubmit = (storeSetting) => {
       await completeCashfreeVerification(sessionRes.cfOrderId, orderInfo);
     } catch (err) {
       console.error("Cashfree payment error:", err);
+      if (typeof window !== "undefined") {
+        sessionStorage.removeItem(CASHFREE_PENDING_STORAGE_KEY);
+      }
       const errorData = err?.response?.data;
       if (errorData?.outOfStockItems) {
         for (const item of errorData.outOfStockItems) {

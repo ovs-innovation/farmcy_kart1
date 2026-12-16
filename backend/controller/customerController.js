@@ -4,7 +4,88 @@ const jwt = require("jsonwebtoken");
 const Customer = require("../models/Customer");
 const Order = require("../models/Order");
 const Setting = require("../models/Setting");
-const { signInToken, tokenForVerify } = require("../config/auth");
+const axios = require("axios");
+const { signInToken, tokenForVerify, resolveActiveAdmin } = require("../config/auth");
+
+const assertCustomerOwnerOrAdmin = async (req, targetCustomerId) => {
+  if (!req.user?._id) {
+    return { ok: false, status: 401, message: "Authentication required." };
+  }
+  if (targetCustomerId && String(req.user._id) === String(targetCustomerId)) {
+    return { ok: true, isAdmin: false };
+  }
+  const admin = await resolveActiveAdmin(req.user);
+  if (admin) {
+    return { ok: true, isAdmin: true, admin };
+  }
+  return { ok: false, status: 403, message: "Forbidden access to customer record." };
+};
+
+const verifyOAuthProviderToken = async ({ provider, idToken, accessToken, email }) => {
+  const normalizedEmail = email ? String(email).toLowerCase().trim() : "";
+  const prov = String(provider || "").toLowerCase().trim();
+
+  if (prov === "google") {
+    if (idToken) {
+      const { data } = await axios.get("https://oauth2.googleapis.com/tokeninfo", {
+        params: { id_token: idToken },
+        timeout: 8000,
+      });
+      const verifiedEmail = String(data?.email || "").toLowerCase().trim();
+      const emailOk = data?.email_verified === "true" || data?.email_verified === true;
+      if (!verifiedEmail || !emailOk || (normalizedEmail && verifiedEmail !== normalizedEmail)) {
+        return { ok: false, message: "Google token verification failed." };
+      }
+      return { ok: true, email: verifiedEmail };
+    }
+    if (accessToken) {
+      const { data } = await axios.get("https://www.googleapis.com/oauth2/v3/userinfo", {
+        headers: { Authorization: `Bearer ${accessToken}` },
+        timeout: 8000,
+      });
+      const verifiedEmail = String(data?.email || "").toLowerCase().trim();
+      if (!verifiedEmail || !data?.email_verified || (normalizedEmail && verifiedEmail !== normalizedEmail)) {
+        return { ok: false, message: "Google access token verification failed." };
+      }
+      return { ok: true, email: verifiedEmail };
+    }
+    return { ok: false, message: "Google OAuth token is required." };
+  }
+
+  if (prov === "github" && accessToken) {
+    const { data: userData } = await axios.get("https://api.github.com/user", {
+      headers: { Authorization: `Bearer ${accessToken}`, "User-Agent": "Farmacykart" },
+      timeout: 8000,
+    });
+    let verifiedEmail = String(userData?.email || "").toLowerCase().trim();
+    if (!verifiedEmail) {
+      const { data: emails } = await axios.get("https://api.github.com/user/emails", {
+        headers: { Authorization: `Bearer ${accessToken}`, "User-Agent": "Farmacykart" },
+        timeout: 8000,
+      });
+      const primary = Array.isArray(emails) ? emails.find((e) => e.verified && (!normalizedEmail || e.email?.toLowerCase() === normalizedEmail)) : null;
+      verifiedEmail = String(primary?.email || "").toLowerCase().trim();
+    }
+    if (!verifiedEmail || (normalizedEmail && verifiedEmail !== normalizedEmail)) {
+      return { ok: false, message: "GitHub OAuth token verification failed." };
+    }
+    return { ok: true, email: verifiedEmail };
+  }
+
+  if (prov === "facebook" && accessToken) {
+    const { data } = await axios.get("https://graph.facebook.com/me", {
+      params: { fields: "id,email", access_token: accessToken },
+      timeout: 8000,
+    });
+    const verifiedEmail = String(data?.email || "").toLowerCase().trim();
+    if (!verifiedEmail || (normalizedEmail && verifiedEmail !== normalizedEmail)) {
+      return { ok: false, message: "Facebook OAuth token verification failed." };
+    }
+    return { ok: true, email: verifiedEmail };
+  }
+
+  return { ok: false, message: "Verified OAuth token is required for social login." };
+};
 const { sendEmail } = require("../lib/email-sender/sender");
 const { sendSMS, sendLoginOtpSms } = require("../lib/sms-sender/sender");
 const {
@@ -474,62 +555,57 @@ const registerCustomer = async (req, res) => {
   const token = req.params.token;
 
   try {
-    const { name, email, password } = jwt.decode(token);
+    if (!token) {
+      return res.status(400).send({ message: "Verification token is required." });
+    }
 
-    // Check if the user is already registered
-    const isAdded = await Customer.findOne({ email });
+    let decoded;
+    try {
+      decoded = jwt.verify(
+        token,
+        process.env.JWT_SECRET_FOR_VERIFY || "fallback_jwt_verify_secret"
+      );
+    } catch (_) {
+      return res.status(401).send({
+        message: "Token Expired, Please try again!",
+      });
+    }
+
+    const { name, email, password } = decoded || {};
+    if (!email) {
+      return res.status(400).send({ message: "Invalid verification token payload." });
+    }
+
+    const isAdded = await Customer.findOne({ email: String(email).toLowerCase().trim() });
 
     if (isAdded) {
-      const token = signInToken(isAdded);
+      const authToken = signInToken(isAdded);
       return res.send({
-        token,
+        token: authToken,
         _id: isAdded._id,
         name: isAdded.name,
         email: isAdded.email,
-        password: password,
         role: isAdded.role || "customer",
         message: "Email Already Verified!",
       });
     }
 
-    if (token) {
-      jwt.verify(
-        token,
-        process.env.JWT_SECRET_FOR_VERIFY || "fallback_jwt_verify_secret",
-        async (err, decoded) => {
-          if (err) {
-            return res.status(401).send({
-              message: "Token Expired, Please try again!",
-            });
-          }
+    const newUser = new Customer({
+      name,
+      email: String(email).toLowerCase().trim(),
+      password: bcrypt.hashSync(password),
+    });
 
-          // Create a new user only if not already registered
-          const existingUser = await Customer.findOne({ email });
-          console.log("existingUser");
-
-          if (existingUser) {
-            return res.status(400).send({ message: "User already exists!" });
-          } else {
-            const newUser = new Customer({
-              name,
-              email,
-              password: bcrypt.hashSync(password),
-            });
-
-            await newUser.save();
-            const token = signInToken(newUser);
-            res.send({
-              token,
-              _id: newUser._id,
-              name: newUser.name,
-              email: newUser.email,
-              role: newUser.role || "customer",
-              message: "Email Verified, Please Login Now!",
-            });
-          }
-        }
-      );
-    }
+    await newUser.save();
+    const authToken = signInToken(newUser);
+    return res.send({
+      token: authToken,
+      _id: newUser._id,
+      name: newUser.name,
+      email: newUser.email,
+      role: newUser.role || "customer",
+      message: "Email Verified, Please Login Now!",
+    });
   } catch (error) {
     console.error("Error during email verification:", error);
     res.status(500).send({
@@ -659,7 +735,7 @@ const verifyEmailOTP = async (req, res) => {
       return res.status(400).send({ message: "Email is already verified." });
     }
 
-    if (user.emailVerificationOtp !== otp) {
+    if (!otp || !user.emailVerificationOtp || String(user.emailVerificationOtp) !== String(otp)) {
       return res.status(400).send({ message: "Invalid OTP code." });
     }
 
@@ -1800,11 +1876,24 @@ const changePassword = async (req, res) => {
 
 const signUpWithProvider = async (req, res) => {
   try {
-    // const { user } = jwt.decode(req.body.params);
-    const user = jwt.decode(req.params.token);
+    let user;
+    try {
+      user = jwt.verify(
+        req.params.token,
+        process.env.JWT_SECRET_FOR_VERIFY || "fallback_jwt_verify_secret"
+      );
+    } catch (_) {
+      return res.status(401).send({
+        message: "Invalid or expired verification token.",
+      });
+    }
 
-    // console.log("user", user);
-    const isAdded = await Customer.findOne({ email: user.email });
+    const email = user?.email ? String(user.email).toLowerCase().trim() : "";
+    if (!email) {
+      return res.status(400).send({ message: "Email is required in verification token." });
+    }
+
+    const isAdded = await Customer.findOne({ email });
     if (isAdded) {
       const token = signInToken(isAdded);
       res.send({
@@ -1822,9 +1911,9 @@ const signUpWithProvider = async (req, res) => {
       const otpExpires = new Date(Date.now() + 15 * 60 * 1000);
       const newUser = new Customer({
         name: user.name,
-        email: user.email,
+        email,
         image: user.picture,
-        emailVerified: false, emailVerificationOtp: otp, emailVerificationExpires: otpExpires, // OAuth emails are pre-verified
+        emailVerified: false, emailVerificationOtp: otp, emailVerificationExpires: otpExpires,
       });
 
       const signUpCustomer = await newUser.save();
@@ -1847,9 +1936,18 @@ const signUpWithProvider = async (req, res) => {
 
 const signUpWithOauthProvider = async (req, res) => {
   try {
-    // console.log("user", user);
-    // console.log("signUpWithOauthProvider", req.body);
-    const isAdded = await Customer.findOne({ email: req.body.email });
+    const verification = await verifyOAuthProviderToken({
+      provider: req.body?.provider,
+      idToken: req.body?.idToken,
+      accessToken: req.body?.accessToken,
+      email: req.body?.email,
+    });
+    if (!verification.ok) {
+      return res.status(401).send({ message: verification.message });
+    }
+
+    const verifiedEmail = verification.email;
+    const isAdded = await Customer.findOne({ email: verifiedEmail });
     if (isAdded) {
       const token = signInToken(isAdded);
       res.send({
@@ -1867,9 +1965,9 @@ const signUpWithOauthProvider = async (req, res) => {
       const otpExpires = new Date(Date.now() + 15 * 60 * 1000);
       const newUser = new Customer({
         name: req.body.name,
-        email: req.body.email,
+        email: verifiedEmail,
         image: req.body.image,
-        emailVerified: false, emailVerificationOtp: otp, emailVerificationExpires: otpExpires,
+        emailVerified: true, emailVerificationOtp: otp, emailVerificationExpires: otpExpires,
       });
 
       const signUpCustomer = await newUser.save();
@@ -2003,7 +2101,7 @@ const getAllCustomers = async (req, res) => {
       ];
     }
 
-    const users = await Customer.find(query).sort({ createdAt: -1 });
+    const users = await Customer.find(query).select("-password").sort({ createdAt: -1 });
     res.send(users);
   } catch (err) {
     res.status(500).send({ message: err.message });
@@ -2028,7 +2126,7 @@ const getAllWholesalers = async (req, res) => {
       ];
     }
 
-    const wholesalers = await Customer.find(query).sort({ createdAt: -1 });
+    const wholesalers = await Customer.find(query).select("-password").sort({ createdAt: -1 });
     res.send(wholesalers);
   } catch (err) {
     res.status(500).send({ message: err.message });
@@ -2037,12 +2135,15 @@ const getAllWholesalers = async (req, res) => {
 
 const getCustomerById = async (req, res) => {
   try {
+    const access = await assertCustomerOwnerOrAdmin(req, req.params.id);
+    if (!access.ok) {
+      return res.status(access.status).send({ message: access.message });
+    }
     // Populate cart.productId with prices and wholesaler metadata so admin/frontend can determine effective price
-    const customer = await Customer.findById(req.params.id).populate({
+    const customer = await Customer.findById(req.params.id).select("-password").populate({
       path: "cart.productId",
       select: "title prices image slug wholePrice minQuantity",
     });
-    // console.log("getCustomerById cart:", JSON.stringify(customer?.cart, null, 2));
     res.send(customer);
   } catch (err) {
     res.status(500).send({
@@ -2055,6 +2156,10 @@ const getCustomerById = async (req, res) => {
 const addShippingAddress = async (req, res) => {
   try {
     const customerId = req.params.id;
+    const access = await assertCustomerOwnerOrAdmin(req, customerId);
+    if (!access.ok) {
+      return res.status(access.status).send({ message: access.message });
+    }
     const newShippingAddress = req.body;
 
     const customer = await Customer.findById(customerId);
@@ -2100,6 +2205,10 @@ const addShippingAddress = async (req, res) => {
 const getShippingAddress = async (req, res) => {
   try {
     const customerId = req.params.id;
+    const access = await assertCustomerOwnerOrAdmin(req, customerId);
+    if (!access.ok) {
+      return res.status(access.status).send({ message: access.message });
+    }
     const addressId = req.query.id;
 
     const customer = await Customer.findById(customerId);
@@ -2148,6 +2257,10 @@ const getShippingAddress = async (req, res) => {
 const updateShippingAddress = async (req, res) => {
   try {
     const { userId, shippingId } = req.params;
+    const access = await assertCustomerOwnerOrAdmin(req, userId);
+    if (!access.ok) {
+      return res.status(access.status).send({ message: access.message });
+    }
     const updatedAddress = req.body;
 
     const customer = await Customer.findById(userId);
@@ -2207,6 +2320,10 @@ const updateShippingAddress = async (req, res) => {
 const deleteShippingAddress = async (req, res) => {
   try {
     const { userId, shippingId } = req.params;
+    const access = await assertCustomerOwnerOrAdmin(req, userId);
+    if (!access.ok) {
+      return res.status(access.status).send({ message: access.message });
+    }
 
     const customer = await Customer.findById(userId);
     if (!customer) {
@@ -2244,6 +2361,10 @@ const deleteShippingAddress = async (req, res) => {
 
 const updateCustomer = async (req, res) => {
   try {
+    const access = await assertCustomerOwnerOrAdmin(req, req.params.id);
+    if (!access.ok) {
+      return res.status(access.status).send({ message: access.message });
+    }
     // Validate the input
     const { name, email, address, phone, image, cart, gender } = req.body;
 
@@ -2311,13 +2432,12 @@ const updateCustomer = async (req, res) => {
     if (req.body.drugLicensePublicId !== undefined) customer.drugLicensePublicId = req.body.drugLicensePublicId;
     if (req.body.drugLicenseDeleteToken !== undefined) customer.drugLicenseDeleteToken = req.body.drugLicenseDeleteToken;
 
-    // Allow admin to set/update password for wholesaler
-    if (req.body.password && typeof req.body.password === 'string' && req.body.password.trim().length > 0) {
+    // Allow admin to set/update password or wholesaler status (never allow non-admin self-escalation)
+    if (access.isAdmin && req.body.password && typeof req.body.password === 'string' && req.body.password.trim().length > 0) {
       customer.password = bcrypt.hashSync(req.body.password);
     }
 
-    // Allow admin to update wholesaler approval status
-    if (req.body.wholesalerStatus !== undefined) {
+    if (access.isAdmin && req.body.wholesalerStatus !== undefined) {
       const validStatuses = ['pending', 'approved', 'rejected'];
       if (validStatuses.includes(req.body.wholesalerStatus)) {
         customer.wholesalerStatus = req.body.wholesalerStatus;
@@ -2484,6 +2604,10 @@ const getCustomerStatistics = async (req, res) => {
 const getCart = async (req, res) => {
   try {
     const { customerId } = req.params;
+    const access = await assertCustomerOwnerOrAdmin(req, customerId);
+    if (!access.ok) {
+      return res.status(access.status).send({ message: access.message });
+    }
     const customer = await Customer.findById(customerId).populate({
       path: "cart.productId",
       select: "title prices image slug wholePrice minQuantity stock variants",
@@ -2506,10 +2630,19 @@ const getCart = async (req, res) => {
 const addToCart = async (req, res) => {
   try {
     const { customerId } = req.params;
+    const access = await assertCustomerOwnerOrAdmin(req, customerId);
+    if (!access.ok) {
+      return res.status(access.status).send({ message: access.message });
+    }
     const { productId, quantity = 1 } = req.body;
 
     if (!productId) {
       return res.status(400).send({ message: "productId is required." });
+    }
+
+    const qty = Number(quantity);
+    if (!Number.isInteger(qty) || qty < 1 || qty > 1000) {
+      return res.status(400).send({ message: "Valid integer quantity (>= 1) is required." });
     }
 
     const customer = await Customer.findById(customerId);
@@ -2517,7 +2650,6 @@ const addToCart = async (req, res) => {
       return res.status(404).send({ message: "Customer not found." });
     }
 
-    const qty = Math.max(1, Number(quantity));
     const existingItem = customer.cart.find(
       (c) => c.productId && c.productId.toString() === productId.toString()
     );
@@ -2551,6 +2683,10 @@ const addToCart = async (req, res) => {
 const updateCartItem = async (req, res) => {
   try {
     const { customerId } = req.params;
+    const access = await assertCustomerOwnerOrAdmin(req, customerId);
+    if (!access.ok) {
+      return res.status(access.status).send({ message: access.message });
+    }
     const { productId, quantity } = req.body;
 
     if (!productId) {
@@ -2563,6 +2699,9 @@ const updateCartItem = async (req, res) => {
     }
 
     const qty = Number(quantity);
+    if (!Number.isFinite(qty) || (qty > 0 && !Number.isInteger(qty)) || qty > 1000) {
+      return res.status(400).send({ message: "Valid integer quantity is required." });
+    }
 
     if (qty <= 0) {
       // Remove item
@@ -2601,6 +2740,10 @@ const updateCartItem = async (req, res) => {
 const removeFromCart = async (req, res) => {
   try {
     const { customerId, productId } = req.params;
+    const access = await assertCustomerOwnerOrAdmin(req, customerId);
+    if (!access.ok) {
+      return res.status(access.status).send({ message: access.message });
+    }
 
     const customer = await Customer.findById(customerId);
     if (!customer) {
@@ -2626,6 +2769,10 @@ const removeFromCart = async (req, res) => {
 const clearCart = async (req, res) => {
   try {
     const { customerId } = req.params;
+    const access = await assertCustomerOwnerOrAdmin(req, customerId);
+    if (!access.ok) {
+      return res.status(access.status).send({ message: access.message });
+    }
 
     const customer = await Customer.findById(customerId);
     if (!customer) {

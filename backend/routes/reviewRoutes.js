@@ -8,10 +8,10 @@ const {
   deleteReview,
   getAllReviews,
 } = require("../controller/reviewController");
-const { isAuth } = require("../config/auth");
+const { isAuth, isAdmin } = require("../config/auth");
 
 // Admin: Get all reviews
-router.get("/admin/all", isAuth, getAllReviews);
+router.get("/admin/all", isAuth, isAdmin, getAllReviews);
 
 // Create or update a review for a product
 router.post("/", isAuth, createOrUpdateReview);

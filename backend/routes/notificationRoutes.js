@@ -1,5 +1,6 @@
 const express = require("express");
 const router = express.Router();
+const { isAuth, isAdmin } = require("../config/auth");
 const {
   getAllNotification,
   addNotification,
@@ -9,6 +10,8 @@ const {
   deleteManyNotification,
   updateManyStatusNotification,
 } = require("../controller/notificationController");
+
+router.use(isAuth, isAdmin);
 
 // add a notification on database
 router.post("/add", addNotification);

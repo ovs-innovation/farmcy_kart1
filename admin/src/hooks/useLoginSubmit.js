@@ -19,9 +19,9 @@ const useLoginSubmit = () => {
     formState: { errors },
   } = useForm({
     defaultValues: {
-      email: "admin@gmail.com",
-      password: "admin@123"
-    }
+      email: "",
+      password: "",
+    },
   });
 
   const onSubmit = async ({ name, email, verifyEmail, password, role }) => {
@@ -45,23 +45,8 @@ const useLoginSubmit = () => {
       }
 
       if (location.pathname === "/signup") {
-        const res = await AdminServices.registerAdmin({
-          name,
-          email,
-          password,
-          role,
-        });
-
-        if (res) {
-          notifySuccess("Register Success!");
-          dispatch({ type: "USER_LOGIN", payload: res });
-          Cookies.set("adminInfo", JSON.stringify(res), {
-            expires: cookieTimeOut,
-            sameSite: "None",
-            secure: true,
-          });
-          history.replace("/");
-        }
+        notifyError("Admin registration is restricted to Super Admin.");
+        return;
       }
 
       if (location.pathname === "/forgot-password") {

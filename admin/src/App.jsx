@@ -11,7 +11,6 @@ import PrivateRoute from "@/components/login/PrivateRoute";
 import DynamicHead from "@/components/common/DynamicHead";
 const Layout = lazy(() => import("@/layout/Layout"));
 const Login = lazy(() => import("@/pages/Login"));
-const SignUp = lazy(() => import("@/pages/SignUp"));
 const ForgetPassword = lazy(() => import("@/pages/ForgotPassword"));
 const ResetPassword = lazy(() => import("@/pages/ResetPassword"));
 import FcmTokenHandler from "@/components/push-notification/FcmTokenHandler";
@@ -26,7 +25,7 @@ const App = () => {
         <AccessibleNavigationAnnouncer />
         <Switch>
           <Route path="/login" component={Login} />
-          <Route path="/signup" component={SignUp} />
+          <Redirect exact from="/signup" to="/login" />
           <Route path="/forgot-password" component={ForgetPassword} />
           <Route path="/reset-password/:token" component={ResetPassword} />
           <PrivateRoute>

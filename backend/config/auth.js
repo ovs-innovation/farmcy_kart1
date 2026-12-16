@@ -82,9 +82,38 @@ const isAuthOptional = async (req, res, next) => {
 };
 
 
+const ADMIN_ROLES = [
+  "Admin",
+  "Super Admin",
+  "Cashier",
+  "Manager",
+  "CEO",
+  "Driver",
+  "Security Guard",
+  "Accountant",
+];
+
+/**
+ * Verify that the decoded JWT user belongs to an existing, active Admin document in MongoDB.
+ * Prevents customer tokens or inactive/deleted admin tokens from passing admin checks.
+ */
+const resolveActiveAdmin = async (decodedUser) => {
+  if (!decodedUser?._id) return null;
+  try {
+    const admin = await Admin.findById(decodedUser._id).select("role status email name");
+    if (!admin) return null;
+    if (admin.status === "Inactive") return null;
+    if (!admin.role || !ADMIN_ROLES.includes(admin.role)) return null;
+    return admin;
+  } catch (_) {
+    return null;
+  }
+};
+
 const isAdmin = async (req, res, next) => {
-  const adminRoles = ["Admin", "Super Admin", "Cashier", "Manager", "CEO", "Driver", "Security Guard", "Accountant"];
-  if (req.user && req.user.role && adminRoles.includes(req.user.role)) {
+  const admin = await resolveActiveAdmin(req.user);
+  if (admin) {
+    req.admin = admin;
     next();
   } else {
     res.status(401).send({
@@ -117,6 +146,8 @@ const handleEncryptData = (data) => {
 };
 
 module.exports = {
+  ADMIN_ROLES,
+  resolveActiveAdmin,
   isAuth,
   isAuthOptional,
   isAdmin,

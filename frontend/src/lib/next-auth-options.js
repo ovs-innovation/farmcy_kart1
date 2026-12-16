@@ -73,7 +73,12 @@ export const getDynamicAuthOptions = async () => {
       async signIn({ user, account }) {
         if (account.provider !== "credentials") {
           try {
-            const res = await CustomerServices.signUpWithOauthProvider(user);
+            const res = await CustomerServices.signUpWithOauthProvider({
+              ...user,
+              provider: account.provider,
+              idToken: account.id_token,
+              accessToken: account.access_token,
+            });
 
             // if (error) {
             //   console.error("OAuth sign-in error:", error);

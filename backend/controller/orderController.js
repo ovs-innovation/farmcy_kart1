@@ -5,6 +5,7 @@ const Product = require("../models/Product");
 const Admin = require("../models/Admin");
 const Brand = require("../models/Brand");
 const { populateCartTaxFields } = require("../utils/cartTaxUtils");
+const { resolveActiveAdmin } = require("../config/auth");
 
 const getAllOrders = async (req, res) => {
   const {
@@ -189,6 +190,13 @@ const getAllOrders = async (req, res) => {
 
 const getOrderCustomer = async (req, res) => {
   try {
+    const isOwner = req.user?._id && String(req.params.id) === String(req.user._id);
+    const isAdminUser = !isOwner && Boolean(await resolveActiveAdmin(req.user));
+    if (!isOwner && !isAdminUser) {
+      return res.status(403).send({
+        message: "Forbidden access to customer orders.",
+      });
+    }
     const orders = await Order.find({ user: req.params.id }).sort({ createdAt: -1 });
     
     // Populate brand names in all orders

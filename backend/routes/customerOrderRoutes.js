@@ -16,7 +16,7 @@ const {
 } = require("../controller/customerOrderController");
 
 const { emailVerificationLimit } = require("../lib/email-sender/sender");
-const { isAuth, isAuthOptional } = require("../config/auth");
+const { isAuth, resolveActiveAdmin } = require("../config/auth");
 
 // Dedicated stock checking endpoint
 router.post("/check-stock", isAuth, checkStockHandler);
@@ -28,13 +28,13 @@ router.post("/add", isAuth, addOrder);
 router.post("/:id([0-9a-fA-F]{24})/retry-shiprocket", isAuth, retryShiprocketSync);
 
 // create stripe payment intent
-router.post("/create-payment-intent", isAuthOptional, createPaymentIntent);
+router.post("/create-payment-intent", isAuth, createPaymentIntent);
 
 //add razorpay order
 router.post("/add/razorpay", isAuth, addRazorpayOrder);
 
-//add a order by razorpay
-router.post("/create/razorpay", isAuthOptional, createOrderByRazorPay);
+//create razorpay order (authenticated & server-calculated)
+router.post("/create/razorpay", isAuth, createOrderByRazorPay);
 
 //create cashfree payment gateway order
 router.post("/create/cashfree", isAuth, createOrderByCashfree);
@@ -46,10 +46,11 @@ router.post("/verify/cashfree", isAuth, verifyCashfreePaymentAndCreateOrder);
 router.get("/list", isAuth, getOrderCustomer);
 router.get("/my-orders", isAuth, getOrderCustomer);
 
-//get all order by a user (handles both customer list and admin fallback)
-router.get("/", isAuth, (req, res, next) => {
-  const adminRoles = ["Admin", "Super Admin", "Cashier", "Manager", "CEO", "Driver", "Security Guard", "Accountant"];
-  if (req.user && req.user.role && adminRoles.includes(req.user.role)) {
+//get all order by a user (handles both customer list and verified DB admin fallback)
+router.get("/", isAuth, async (req, res, next) => {
+  const admin = await resolveActiveAdmin(req.user);
+  if (admin) {
+    req.admin = admin;
     const { getAllOrders } = require("../controller/orderController");
     return getAllOrders(req, res, next);
   }
@@ -57,9 +58,10 @@ router.get("/", isAuth, (req, res, next) => {
 });
 
 //get a order by id (constrained to 24-character hex MongoDB ObjectId to let admin routes fall through)
-router.get("/:id([0-9a-fA-F]{24})", isAuth, (req, res, next) => {
-  const adminRoles = ["Admin", "Super Admin", "Cashier", "Manager", "CEO", "Driver", "Security Guard", "Accountant"];
-  if (req.user && req.user.role && adminRoles.includes(req.user.role)) {
+router.get("/:id([0-9a-fA-F]{24})", isAuth, async (req, res, next) => {
+  const admin = await resolveActiveAdmin(req.user);
+  if (admin) {
+    req.admin = admin;
     const { getOrderById: getAdminOrderById } = require("../controller/orderController");
     return getAdminOrderById(req, res, next);
   }

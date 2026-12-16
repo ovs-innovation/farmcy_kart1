@@ -1,6 +1,20 @@
 //models
 const Setting = require("../models/Setting");
+const jwt = require("jsonwebtoken");
+const { resolveActiveAdmin } = require("../config/auth");
 const { resolveCashfreeConfig } = require("../lib/cashfree");
+
+const isAdminRequest = async (req) => {
+  try {
+    const authHeader = req.headers?.authorization || "";
+    const token = authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : "";
+    if (!token) return false;
+    const decoded = jwt.verify(token, process.env.JWT_SECRET || "fallback_jwt_secret");
+    return Boolean(await resolveActiveAdmin(decoded));
+  } catch (_) {
+    return false;
+  }
+};
 
 //global setting controller
 const addGlobalSetting = async (req, res) => {
@@ -99,7 +113,12 @@ const getStoreSetting = async (req, res) => {
     const cashfreeConfig = resolveCashfreeConfig(rawSetting);
 
     // Expose Cashfree status and public mode without exposing server secrets
+    const adminCaller = await isAdminRequest(req);
     delete rawSetting.cashfree_secret_key;
+    if (!adminCaller) {
+      delete rawSetting.razorpay_secret;
+      delete rawSetting.stripe_secret;
+    }
     rawSetting.cashfree_status = cashfreeConfig.enabled;
     rawSetting.cashfree_env = cashfreeConfig.env;
 

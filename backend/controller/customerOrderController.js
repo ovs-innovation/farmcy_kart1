@@ -7,7 +7,9 @@ const MailChecker = require("mailchecker");
 const mongoose = require("mongoose");
 
 const Order = require("../models/Order");
+const PendingCheckout = require("../models/PendingCheckout");
 const Customer = require("../models/Customer");
+const { resolveActiveAdmin } = require("../config/auth");
 const Product = require("../models/Product");
 const Setting = require("../models/Setting");
 const Brand = require("../models/Brand");
@@ -367,18 +369,26 @@ const recalculateOrderFinancials = async ({ cart, couponCode, userShippingCost =
       throw new Error(`Product not found: ${itemTitle}`);
     }
 
-    let unitPrice = dbProduct.prices?.price ?? 0;
+    let unitPrice = Number(dbProduct.prices?.price ?? 0);
     if (item.isCombination) {
       const variantId = (item.variant?.productId || item.variant?._id || item.variant?.id)?.toString();
       const variant = dbProduct.variants?.find(
         (v) => (v.productId || v._id || v.id)?.toString() === variantId
       );
-      if (variant && variant.price !== undefined && variant.price !== null) {
-        unitPrice = Number(variant.price);
+      if (!variant || variant.price === undefined || variant.price === null) {
+        throw new Error(`Invalid product variant selected for ${dbProduct.title?.en || dbProduct._id}.`);
       }
+      unitPrice = Number(variant.price);
     }
 
-    const quantity = Number(item.quantity) || 1;
+    if (!Number.isFinite(unitPrice) || unitPrice <= 0) {
+      throw new Error(`Invalid price for product ${dbProduct.title?.en || dbProduct._id}.`);
+    }
+
+    const quantity = Number(item.quantity);
+    if (!Number.isInteger(quantity) || quantity < 1 || quantity > 1000) {
+      throw new Error(`Invalid quantity for product ${dbProduct.title?.en || dbProduct._id}.`);
+    }
     const itemTotal = unitPrice * quantity;
     trustedSubTotal += itemTotal;
 
@@ -448,7 +458,10 @@ const recalculateOrderFinancials = async ({ cart, couponCode, userShippingCost =
     }
   }
 
-  const finalDiscount = Math.max(0, calculatedDiscountAmount);
+  const finalDiscount = Math.min(
+    Math.max(0, calculatedDiscountAmount),
+    trustedSubTotal + nextTaxSummary.exclusiveTax
+  );
   const finalShippingCost = Math.max(0, Number(userShippingCost) || 0);
 
   const computedTotal = Math.max(
@@ -469,6 +482,112 @@ const recalculateOrderFinancials = async ({ cart, couponCode, userShippingCost =
     shippingCost: Number(finalShippingCost.toFixed(2)),
     total: Number(computedTotal.toFixed(2)),
   };
+};
+
+/**
+ * Shared atomic stock reservation, order persistence (with E11000 idempotency),
+ * customer/admin notifications, and Shiprocket creation helper.
+ */
+const persistVerifiedOrderWithStock = async ({
+  orderData,
+  checkoutRequestId,
+  cfOrderId,
+  razorpayPaymentId,
+}) => {
+  const outOfStockItems = await checkStock(orderData.cart || []);
+  if (outOfStockItems.length > 0) {
+    const err = new Error("Some items in your cart are out of stock.");
+    err.statusCode = 400;
+    err.outOfStockItems = outOfStockItems;
+    throw err;
+  }
+
+  let stockReservation;
+  let session = null;
+  try {
+    if (mongoose.connection.readyState === 1 && typeof mongoose.startSession === "function") {
+      try {
+        session = await mongoose.startSession();
+      } catch (_) {
+        session = null;
+      }
+    }
+
+    if (session) {
+      await session.withTransaction(async () => {
+        stockReservation = await reserveStockAtomically(orderData.cart, session);
+        if (!stockReservation.ok) {
+          throw new Error(stockReservation.error);
+        }
+      });
+      session.endSession();
+    } else {
+      stockReservation = await reserveStockAtomically(orderData.cart);
+      if (!stockReservation.ok) {
+        const err = new Error(stockReservation.error || "Failed to reserve stock.");
+        err.statusCode = 400;
+        throw err;
+      }
+    }
+  } catch (stockErr) {
+    if (session) session.endSession();
+    stockErr.statusCode = stockErr.statusCode || 400;
+    throw stockErr;
+  }
+
+  const finalOrderDoc = { ...orderData };
+  if (checkoutRequestId) {
+    finalOrderDoc.checkoutRequestId = checkoutRequestId;
+  } else {
+    delete finalOrderDoc.checkoutRequestId;
+  }
+
+  let order;
+  try {
+    order = await new Order(finalOrderDoc).save();
+  } catch (saveErr) {
+    if (stockReservation?.reservedItems) {
+      await rollbackReservedStock(stockReservation.reservedItems);
+    }
+    if (saveErr.code === 11000) {
+      let existingDoc = null;
+      if (cfOrderId) {
+        existingDoc = await Order.findOne({ "cardInfo.cashfree_order_id": cfOrderId });
+      }
+      if (!existingDoc && razorpayPaymentId) {
+        existingDoc = await Order.findOne({ "cardInfo.razorpay_payment_id": razorpayPaymentId });
+      }
+      if (!existingDoc && checkoutRequestId) {
+        existingDoc = await Order.findOne({ checkoutRequestId });
+      }
+      if (existingDoc) {
+        return { order: existingDoc, duplicate: true };
+      }
+      const dupErr = new Error(
+        "An order with these details is already being processed. Please check your orders."
+      );
+      dupErr.statusCode = 409;
+      throw dupErr;
+    }
+    throw saveErr;
+  }
+
+  sendOrderNotifications(order);
+
+  createShiprocketOrderForOrder(order).catch(async (srErr) => {
+    console.error("Backend Shiprocket order sync failed:", srErr.message);
+    await Order.updateOne(
+      { _id: order._id },
+      {
+        $set: {
+          shiprocketSyncStatus: "Failed",
+          shiprocketLastError: srErr.message,
+        },
+      }
+    );
+  });
+
+  return { order, duplicate: false };
 };
 
 const createShiprocketOrderForOrder = async (order) => {
@@ -568,10 +687,12 @@ const retryShiprocketSync = async (req, res) => {
       return res.status(404).send({ message: "Order not found" });
     }
 
-    const adminRoles = ["Admin", "Super Admin", "Manager", "CEO"];
-    const isAdminUser = req.user?.role && adminRoles.includes(req.user.role);
+    const isAdminUser = Boolean(await resolveActiveAdmin(req.user));
     if (!isAdminUser && order.user?.toString() !== req.user?._id?.toString()) {
       return res.status(403).send({ message: "Unauthorized access to order." });
+    }
+    if (order.paymentMethod !== "COD" && order.paymentMethod !== "Cash" && order.paymentStatus !== "Paid") {
+      return res.status(400).send({ message: "Cannot sync unpaid online order to Shiprocket." });
     }
 
     await Order.updateOne(
@@ -633,6 +754,21 @@ const addOrder = async (req, res) => {
       return res.status(401).send({ message: "Authentication required to place an order." });
     }
 
+    const rawMethod = String(req.body.paymentMethod || "COD").trim();
+    const methodLower = rawMethod.toLowerCase();
+    if (!["cod", "cash"].includes(methodLower)) {
+      return res.status(400).send({
+        message: "Online payment orders must be verified through the payment gateway.",
+      });
+    }
+
+    const storeSetting = await Setting.findOne({ name: "storeSetting" });
+    if (storeSetting?.setting?.cod_status === false) {
+      return res.status(400).send({
+        message: "Cash on Delivery is currently disabled in store settings.",
+      });
+    }
+
     const profileCheck = await assertCustomerReadyForOrder(req.user._id, req.body.user_info || {});
     if (!profileCheck.ok) {
       return res.status(400).send({ message: profileCheck.message });
@@ -672,56 +808,14 @@ const addOrder = async (req, res) => {
       return res.status(400).send({ message: finErr.message });
     }
 
-    // Pre-check stock
-    const outOfStockItems = await checkStock(financials.cartWithTax);
-    if (outOfStockItems.length > 0) {
-      return res.status(400).send({
-        message: "Some items in your cart are out of stock.",
-        outOfStockItems,
-      });
-    }
-
-    // Atomic Stock Reservation
-    let stockReservation;
-    let session = null;
-    try {
-      if (mongoose.connection.readyState === 1 && typeof mongoose.startSession === "function") {
-        try {
-          session = await mongoose.startSession();
-        } catch (_) {
-          session = null;
-        }
-      }
-
-      if (session) {
-        await session.withTransaction(async () => {
-          stockReservation = await reserveStockAtomically(financials.cartWithTax, session);
-          if (!stockReservation.ok) {
-            throw new Error(stockReservation.error);
-          }
-        });
-        session.endSession();
-      } else {
-        stockReservation = await reserveStockAtomically(financials.cartWithTax);
-        if (!stockReservation.ok) {
-          return res.status(400).send({ message: stockReservation.error });
-        }
-      }
-    } catch (stockErr) {
-      if (session) session.endSession();
-      return res.status(400).send({ message: stockErr.message || "Failed to reserve stock." });
-    }
-
     const userInfo = applyCustomerProfileToUserInfo(
       req.body.user_info || {},
       profileCheck.customer
     );
 
-    const paymentMethod = req.body.paymentMethod === "Cash" ? "COD" : (req.body.paymentMethod || "COD");
-
     const newOrderData = {
-      ...req.body,
       user_info: userInfo,
+      shippingOption: req.body.shippingOption,
       cart: financials.cartWithTax,
       subTotal: financials.subTotal,
       taxSummary: financials.taxSummary,
@@ -730,64 +824,23 @@ const addOrder = async (req, res) => {
       shippingCost: financials.shippingCost,
       total: financials.total,
       user: req.user._id,
-      paymentMethod,
+      paymentMethod: "COD",
       paymentStatus: "Pending",
       shiprocketSyncStatus: "Pending",
     };
 
-    if (checkoutRequestId) {
-      newOrderData.checkoutRequestId = checkoutRequestId;
-    } else {
-      delete newOrderData.checkoutRequestId;
-    }
-
-    const newOrder = new Order(newOrderData);
-
-    let order;
     try {
-      order = await newOrder.save();
-    } catch (saveErr) {
-      // Handle E11000 duplicate key error for concurrent requests
-      if (saveErr.code === 11000) {
-        if (stockReservation?.reservedItems) {
-          await rollbackReservedStock(stockReservation.reservedItems);
-        }
-        if (checkoutRequestId) {
-          const existingDoc = await Order.findOne({ checkoutRequestId });
-          if (existingDoc) {
-            return res.status(200).send(existingDoc);
-          }
-        }
-        console.error("Duplicate key error during order save:", saveErr.message);
-        return res.status(409).send({
-          message: "An order with these details is already being processed. Please check your orders.",
-        });
-      }
-      if (stockReservation?.reservedItems) {
-        await rollbackReservedStock(stockReservation.reservedItems);
-      }
-      throw saveErr;
+      const { order, duplicate } = await persistVerifiedOrderWithStock({
+        orderData: newOrderData,
+        checkoutRequestId,
+      });
+      return res.status(duplicate ? 200 : 201).send(order);
+    } catch (persistErr) {
+      return res.status(persistErr.statusCode || 500).send({
+        message: persistErr.message,
+        ...(persistErr.outOfStockItems ? { outOfStockItems: persistErr.outOfStockItems } : {}),
+      });
     }
-
-    res.status(201).send(order);
-
-    // Non-blocking notifications
-    sendOrderNotifications(order);
-
-    // Backend Shiprocket synchronization
-    createShiprocketOrderForOrder(order).catch(async (srErr) => {
-      console.error("Backend Shiprocket order sync failed:", srErr.message);
-      await Order.updateOne(
-        { _id: order._id },
-        {
-          $set: {
-            shiprocketSyncStatus: "Failed",
-            shiprocketLastError: srErr.message,
-          },
-        }
-      );
-    });
-
   } catch (err) {
     console.error("addOrder error:", err);
     res.status(500).send({
@@ -798,21 +851,42 @@ const addOrder = async (req, res) => {
 
 //create payment intent for stripe
 const createPaymentIntent = async (req, res) => {
-  const { total: amount, cardInfo: payment_intent, email } = req.body;
-  // console.log("req.body", req.body);
-  // Validate the amount that was passed from the client.
-  if (!(amount >= process.env.MIN_AMOUNT && amount <= process.env.MAX_AMOUNT)) {
-    return res.status(500).json({ message: "Invalid amount." });
+  if (!req.user?._id) {
+    return res.status(401).json({ message: "Authentication required." });
   }
   const storeSetting = await Setting.findOne({ name: "storeSetting" });
+  const stripeStatus = storeSetting?.setting?.stripe_status;
   const stripeSecret = storeSetting?.setting?.stripe_secret;
+  if (!stripeStatus || !stripeSecret) {
+    return res.status(400).json({ message: "Stripe payment gateway is not enabled." });
+  }
+
+  let amount = Number(req.body?.total);
+  if (Array.isArray(req.body?.cart) && req.body.cart.length > 0) {
+    try {
+      const financials = await recalculateOrderFinancials({
+        cart: req.body.cart,
+        couponCode: req.body.coupon?.couponCode || req.body.couponCode || null,
+        userShippingCost: req.body.shippingCost || 0,
+      });
+      amount = financials.total;
+    } catch (finErr) {
+      return res.status(400).json({ message: finErr.message });
+    }
+  }
+
+  const payment_intent = req.body?.cardInfo || {};
+  const minAmt = Number(process.env.MIN_AMOUNT || 1);
+  const maxAmt = Number(process.env.MAX_AMOUNT || 1000000);
+  if (!Number.isFinite(amount) || amount < minAmt || amount > maxAmt) {
+    return res.status(400).json({ message: "Invalid amount." });
+  }
   const stripeInstance = stripe(stripeSecret);
-  if (payment_intent.id) {
+  if (payment_intent?.id) {
     try {
       const current_intent = await stripeInstance.paymentIntents.retrieve(
         payment_intent.id
       );
-      // If PaymentIntent has been created, just update the amount.
       if (current_intent) {
         const updated_intent = await stripeInstance.paymentIntents.update(
           payment_intent.id,
@@ -820,12 +894,9 @@ const createPaymentIntent = async (req, res) => {
             amount: formatAmountForStripe(amount, "usd"),
           }
         );
-        // console.log("updated_intent", updated_intent);
         return res.send(updated_intent);
       }
     } catch (err) {
-      // console.log("error", err);
-
       if (err.code !== "resource_missing") {
         const errorMessage =
           err instanceof Error ? err.message : "Internal server error";
@@ -834,7 +905,6 @@ const createPaymentIntent = async (req, res) => {
     }
   }
   try {
-    // Create PaymentIntent from body params.
     const params = {
       amount: formatAmountForStripe(amount, "usd"),
       currency: "usd",
@@ -843,10 +913,8 @@ const createPaymentIntent = async (req, res) => {
         enabled: true,
       },
     };
-    const payment_intent = await stripeInstance.paymentIntents.create(params);
-    // console.log("payment_intent", payment_intent);
-
-    res.send(payment_intent);
+    const createdIntent = await stripeInstance.paymentIntents.create(params);
+    res.send(createdIntent);
   } catch (err) {
     const errorMessage =
       err instanceof Error ? err.message : "Internal server error";
@@ -855,20 +923,19 @@ const createPaymentIntent = async (req, res) => {
 };
 
 const createOrderByRazorPay = async (req, res) => {
-  console.log("--- createOrderByRazorPay Start ---");
-  console.log("Request Body:", JSON.stringify(req.body, null, 2));
   try {
+    if (!req.user?._id) {
+      return res.status(401).send({ message: "Authentication required for online payment orders." });
+    }
+
     if (req.body.cart) {
-      console.log("Checking stock for cart items...");
       const outOfStockItems = await checkStock(req.body.cart);
       if (outOfStockItems.length > 0) {
-        console.log("Stock check failed:", JSON.stringify(outOfStockItems));
         return res.status(400).send({
           message: "Some items in your cart are out of stock.",
           outOfStockItems,
         });
       }
-      console.log("Stock check passed.");
     }
 
     // If this is just a stock check request, return success early
@@ -876,11 +943,9 @@ const createOrderByRazorPay = async (req, res) => {
       return res.send({ message: "Stock check passed" });
     }
 
-    console.log("Fetching store settings...");
     const storeSetting = await Setting.findOne({ name: "storeSetting" });
 
     if (!storeSetting || !storeSetting.setting) {
-      console.log("Store settings not found in database.");
       return res.status(400).send({
         message: "Store settings (storeSetting) not found in database. Please configure them in the admin panel.",
       });
@@ -890,35 +955,42 @@ const createOrderByRazorPay = async (req, res) => {
     const razorpaySecret = storeSetting?.setting?.razorpay_secret;
     const razorpayStatus = storeSetting?.setting?.razorpay_status;
 
-    console.log("Razorpay Status:", razorpayStatus);
-    console.log("Razorpay ID:", razorpayId ? "Present" : "Missing");
-    console.log("Razorpay Secret:", razorpaySecret ? "Present" : "Missing");
-
     if (!razorpayStatus) {
-      console.log("Razorpay is disabled in settings.");
       return res.status(400).send({
         message: "Razorpay payment gateway is not enabled in store settings.",
       });
     }
 
     if (!razorpayId || !razorpaySecret) {
-      console.log("Razorpay credentials missing.");
       return res.status(400).send({
         message: "Razorpay Key ID or Secret Key is missing in store settings.",
       });
     }
 
-    const amount = parseFloat(req.body.amount);
-    console.log("Parsed Amount:", amount);
-
-    if (isNaN(amount) || amount <= 0) {
-      console.log("Invalid amount detected.");
+    let amount;
+    if (Array.isArray(req.body.cart) && req.body.cart.length > 0) {
+      try {
+        const financials = await recalculateOrderFinancials({
+          cart: req.body.cart,
+          couponCode: req.body.coupon?.couponCode || req.body.couponCode || null,
+          userShippingCost: req.body.shippingCost || 0,
+        });
+        amount = financials.total;
+      } catch (finErr) {
+        return res.status(400).send({ message: finErr.message });
+      }
+    } else {
       return res.status(400).send({
-        message: `Invalid amount: ${req.body.amount}. Amount must be a number greater than 0.`,
+        message: "Cart items are required to calculate payment amount.",
       });
     }
 
-    console.log("Initializing Razorpay instance...");
+    if (!Number.isFinite(amount) || amount <= 0) {
+      return res.status(400).send({
+        message: "Order total must be greater than 0 for online payment.",
+      });
+    }
+
     const instance = new Razorpay({
       key_id: razorpayId,
       key_secret: razorpaySecret,
@@ -930,25 +1002,20 @@ const createOrderByRazorPay = async (req, res) => {
       receipt: `receipt_${Date.now()}`,
     };
 
-    console.log("Creating Razorpay order with options:", JSON.stringify(options));
     const order = await instance.orders.create(options);
 
     if (!order || !order.id) {
-      console.log("Razorpay order creation returned no ID.");
       return res.status(500).send({
         message: "Error occurred when creating Razorpay order!",
       });
     }
 
-    console.log("Razorpay order created successfully:", order.id);
     res.send(order);
   } catch (err) {
     console.error("Razorpay order creation error:", err);
     res.status(500).send({
       message: err.message || "Failed to create Razorpay order. Please check your credentials.",
     });
-  } finally {
-    console.log("--- createOrderByRazorPay End ---");
   }
 };
 
@@ -983,14 +1050,29 @@ const addRazorpayOrder = async (req, res) => {
       }
     }
 
+    const razorpayBody = req.body.razorpay || {};
     const paymentInfo = req.body.cardInfo || req.body.paymentData || {};
     const razorpay_order_id =
-      paymentInfo.razorpay_order_id || paymentInfo.order_id;
+      razorpayBody.razorpayOrderId || paymentInfo.razorpay_order_id || paymentInfo.order_id;
     const razorpay_payment_id =
-      paymentInfo.razorpay_payment_id || paymentInfo.payment_id;
-    const razorpay_signature = paymentInfo.razorpay_signature;
+      razorpayBody.razorpayPaymentId || paymentInfo.razorpay_payment_id || paymentInfo.payment_id;
+    const razorpay_signature =
+      razorpayBody.razorpaySignature || paymentInfo.razorpay_signature;
+
+    if (razorpay_payment_id) {
+      const existingByPay = await Order.findOne({
+        "cardInfo.razorpay_payment_id": razorpay_payment_id,
+      });
+      if (existingByPay) {
+        if (existingByPay.user?.toString() !== req.user._id.toString()) {
+          return res.status(403).send({ message: "Unauthorized access to Razorpay order." });
+        }
+        return res.status(200).send(existingByPay);
+      }
+    }
 
     const storeSetting = await Setting.findOne({ name: "storeSetting" });
+    const razorpayId = storeSetting?.setting?.razorpay_id;
     const razorpaySecret = storeSetting?.setting?.razorpay_secret;
 
     const verification = verifyRazorpayPaymentSignature(
@@ -1004,65 +1086,83 @@ const addRazorpayOrder = async (req, res) => {
       });
     }
 
-    const outOfStockItems = await checkStock(req.body.cart);
-    if (outOfStockItems.length > 0) {
+    if (!razorpayId) {
+      return res.status(400).send({ message: "Razorpay key ID is not configured." });
+    }
+
+    let financials;
+    try {
+      financials = await recalculateOrderFinancials({
+        cart: req.body.cart || [],
+        couponCode: req.body.coupon?.couponCode || req.body.couponCode || null,
+        userShippingCost: req.body.shippingCost || 0,
+      });
+    } catch (finErr) {
+      return res.status(400).send({ message: finErr.message });
+    }
+
+    // Authoritative server-side verification with Razorpay API
+    const instance = new Razorpay({ key_id: razorpayId, key_secret: razorpaySecret });
+    const rzpPayment = await instance.payments.fetch(razorpay_payment_id);
+    if (!rzpPayment || rzpPayment.order_id !== razorpay_order_id) {
+      return res.status(400).send({ message: "Razorpay payment does not match order ID." });
+    }
+    const rzpStatus = String(rzpPayment.status || "").toLowerCase();
+    if (!["captured", "authorized"].includes(rzpStatus)) {
       return res.status(400).send({
-        message: "Some items in your cart are out of stock.",
-        outOfStockItems,
+        message: `Razorpay payment is not completed (status: ${rzpPayment.status}).`,
+      });
+    }
+    const paidInr = Number(rzpPayment.amount) / 100;
+    if (!Number.isFinite(paidInr) || Math.abs(paidInr - financials.total) > 0.5) {
+      return res.status(400).send({
+        message: "Paid Razorpay amount does not match calculated order total.",
       });
     }
 
-    const cartWithTax = await populateCartTaxFields(req.body.cart || []);
     const userInfo = applyCustomerProfileToUserInfo(
       req.body.user_info || {},
       profileCheck.customer
     );
 
     const newOrderData = {
-      ...req.body,
       user_info: userInfo,
-      cart: cartWithTax,
+      shippingOption: req.body.shippingOption,
+      cart: financials.cartWithTax,
+      subTotal: financials.subTotal,
+      taxSummary: financials.taxSummary,
+      discount: financials.discount,
+      coupon: financials.coupon,
+      shippingCost: financials.shippingCost,
+      total: financials.total,
       user: req.user._id,
       cardInfo: {
+        gateway: "Razorpay",
         razorpay_order_id,
         razorpay_payment_id,
         razorpay_signature,
+        payment_status: rzpPayment.status,
+        order_amount: paidInr,
       },
-      paymentMethod: req.body.paymentMethod || "Online",
+      paymentMethod: "RazorPay",
+      paymentStatus: "Paid",
+      paidAt: new Date(),
+      shiprocketSyncStatus: "Pending",
     };
 
-    if (checkoutRequestId) {
-      newOrderData.checkoutRequestId = checkoutRequestId;
-    } else {
-      delete newOrderData.checkoutRequestId;
-    }
-
-    const newOrder = new Order(newOrderData);
-
-    let order;
     try {
-      order = await newOrder.save();
-    } catch (saveErr) {
-      if (saveErr.code === 11000) {
-        if (checkoutRequestId) {
-          const existingDoc = await Order.findOne({ checkoutRequestId });
-          if (existingDoc) {
-            return res.status(200).send(existingDoc);
-          }
-        }
-        console.error("Duplicate key error during Razorpay order save:", saveErr.message);
-        return res.status(409).send({
-          message: "An order with these details is already being processed. Please check your orders.",
-        });
-      }
-      throw saveErr;
+      const { order, duplicate } = await persistVerifiedOrderWithStock({
+        orderData: newOrderData,
+        checkoutRequestId,
+        razorpayPaymentId: razorpay_payment_id,
+      });
+      return res.status(duplicate ? 200 : 201).send(order);
+    } catch (persistErr) {
+      return res.status(persistErr.statusCode || 500).send({
+        message: persistErr.message,
+        ...(persistErr.outOfStockItems ? { outOfStockItems: persistErr.outOfStockItems } : {}),
+      });
     }
-
-    res.status(201).send(order);
-    handleProductQuantity(order.cart);
-
-    // Send notifications after order is created (non-blocking)
-    sendOrderNotifications(order);
   } catch (err) {
     res.status(500).send({
       message: err.message,
@@ -1216,6 +1316,35 @@ const createOrderByCashfree = async (req, res) => {
       });
     }
 
+    // Store server-validated checkout snapshot for webhook recovery if browser closes after payment
+    const trustedSnapshotUserInfo = applyCustomerProfileToUserInfo(
+      userInfo,
+      customer
+    );
+    await PendingCheckout.findOneAndUpdate(
+      { cfOrderId: cfOrder.order_id },
+      {
+        $set: {
+          cfOrderId: cfOrder.order_id,
+          checkoutRequestId: checkoutRequestId || undefined,
+          user: req.user._id,
+          status: "ACTIVE",
+          orderPayload: {
+            shippingOption: req.body.shippingOption,
+            user_info: trustedSnapshotUserInfo,
+            cart: financials.cartWithTax,
+            subTotal: financials.subTotal,
+            taxSummary: financials.taxSummary,
+            discount: financials.discount,
+            coupon: financials.coupon,
+            shippingCost: financials.shippingCost,
+            total: financials.total,
+          },
+        },
+      },
+      { upsert: true, new: true }
+    );
+
     return res.status(200).send({
       cfOrderId: cfOrder.order_id,
       cfInternalOrderId: cfOrder.cf_order_id,
@@ -1253,7 +1382,35 @@ const verifyCashfreePaymentAndCreateOrder = async (req, res) => {
       return res.status(400).send({ message: "Cashfree order ID is required for verification." });
     }
 
-    const profileCheck = await assertCustomerReadyForOrder(req.user._id, req.body.user_info || {});
+    let rawCart = req.body.cart;
+    let rawUserInfo = req.body.user_info;
+    let couponCode = req.body.coupon?.couponCode || req.body.couponCode || null;
+    let userShippingCost = req.body.shippingCost;
+    let shippingOption = req.body.shippingOption;
+
+    const pendingSnapshot = await PendingCheckout.findOne({ cfOrderId });
+    if (pendingSnapshot) {
+      if (String(pendingSnapshot.user) !== String(req.user._id)) {
+        return res.status(403).send({ message: "Cashfree order does not belong to current customer." });
+      }
+      if (!Array.isArray(rawCart) || rawCart.length === 0) {
+        rawCart = pendingSnapshot.orderPayload?.cart || [];
+      }
+      if (!rawUserInfo || Object.keys(rawUserInfo).length === 0) {
+        rawUserInfo = pendingSnapshot.orderPayload?.user_info || {};
+      }
+      if (!couponCode) {
+        couponCode = pendingSnapshot.orderPayload?.coupon?.couponCode || null;
+      }
+      if (userShippingCost === undefined) {
+        userShippingCost = pendingSnapshot.orderPayload?.shippingCost || 0;
+      }
+      if (!shippingOption) {
+        shippingOption = pendingSnapshot.orderPayload?.shippingOption;
+      }
+    }
+
+    const profileCheck = await assertCustomerReadyForOrder(req.user._id, rawUserInfo || {});
     if (!profileCheck.ok) {
       return res.status(400).send({ message: profileCheck.message });
     }
@@ -1310,7 +1467,8 @@ const verifyCashfreePaymentAndCreateOrder = async (req, res) => {
       console.warn("Could not fetch Cashfree payment attempts:", payErr?.message);
     }
 
-    if (cfOrder.order_status !== "PAID") {
+    const successPayment = cfPayments.find((p) => p.payment_status === "SUCCESS");
+    if (cfOrder.order_status !== "PAID" || !successPayment) {
       const latestAttempt = cfPayments[0];
       return res.status(400).send({
         message:
@@ -1320,75 +1478,32 @@ const verifyCashfreePaymentAndCreateOrder = async (req, res) => {
       });
     }
 
-    const couponCode = req.body.coupon?.couponCode || req.body.couponCode || null;
-    const userShippingCost = req.body.shippingCost || 0;
-
     let financials;
     try {
       financials = await recalculateOrderFinancials({
-        cart: req.body.cart || [],
+        cart: rawCart || [],
         couponCode,
-        userShippingCost,
+        userShippingCost: userShippingCost || 0,
       });
     } catch (finErr) {
       return res.status(400).send({ message: finErr.message });
     }
 
     const paidAmount = Number(cfOrder.order_amount);
-    if (!Number.isFinite(paidAmount) || Math.abs(paidAmount - financials.total) > 1) {
+    if (!Number.isFinite(paidAmount) || Math.abs(paidAmount - financials.total) > 0.05) {
       return res.status(400).send({
         message: "Paid amount does not match calculated order total.",
       });
     }
 
-    const outOfStockItems = await checkStock(financials.cartWithTax);
-    if (outOfStockItems.length > 0) {
-      return res.status(400).send({
-        message: "Some items in your cart are out of stock.",
-        outOfStockItems,
-      });
-    }
-
-    let stockReservation;
-    let session = null;
-    try {
-      if (mongoose.connection.readyState === 1 && typeof mongoose.startSession === "function") {
-        try {
-          session = await mongoose.startSession();
-        } catch (_) {
-          session = null;
-        }
-      }
-
-      if (session) {
-        await session.withTransaction(async () => {
-          stockReservation = await reserveStockAtomically(financials.cartWithTax, session);
-          if (!stockReservation.ok) {
-            throw new Error(stockReservation.error);
-          }
-        });
-        session.endSession();
-      } else {
-        stockReservation = await reserveStockAtomically(financials.cartWithTax);
-        if (!stockReservation.ok) {
-          return res.status(400).send({ message: stockReservation.error });
-        }
-      }
-    } catch (stockErr) {
-      if (session) session.endSession();
-      return res.status(400).send({ message: stockErr.message || "Failed to reserve stock." });
-    }
-
-    const successPayment =
-      cfPayments.find((p) => p.payment_status === "SUCCESS") || cfPayments[0] || {};
     const userInfo = applyCustomerProfileToUserInfo(
-      req.body.user_info || {},
+      rawUserInfo || {},
       profileCheck.customer
     );
 
     const newOrderData = {
-      ...req.body,
       user_info: userInfo,
+      shippingOption,
       cart: financials.cartWithTax,
       subTotal: financials.subTotal,
       taxSummary: financials.taxSummary,
@@ -1417,45 +1532,29 @@ const verifyCashfreePaymentAndCreateOrder = async (req, res) => {
       },
     };
 
-    if (checkoutRequestId) {
-      newOrderData.checkoutRequestId = checkoutRequestId;
-    } else {
-      delete newOrderData.checkoutRequestId;
-    }
-
-    const newOrder = new Order(newOrderData);
-    let order;
     try {
-      order = await newOrder.save();
-    } catch (saveErr) {
-      if (stockReservation?.reservedItems) {
-        await rollbackReservedStock(stockReservation.reservedItems);
-      }
-      if (saveErr.code === 11000 && checkoutRequestId) {
-        const existingDoc = await Order.findOne({ checkoutRequestId });
-        if (existingDoc) {
-          return res.status(200).send(existingDoc);
-        }
-      }
-      throw saveErr;
-    }
-
-    res.status(201).send(order);
-
-    sendOrderNotifications(order);
-
-    createShiprocketOrderForOrder(order).catch(async (srErr) => {
-      console.error("Backend Shiprocket order sync failed (Cashfree):", srErr.message);
-      await Order.updateOne(
-        { _id: order._id },
-        {
-          $set: {
-            shiprocketSyncStatus: "Failed",
-            shiprocketLastError: srErr.message,
-          },
-        }
+      const { order, duplicate } = await persistVerifiedOrderWithStock({
+        orderData: newOrderData,
+        checkoutRequestId,
+        cfOrderId,
+      });
+      await PendingCheckout.updateOne(
+        { cfOrderId },
+        { $set: { status: "COMPLETED", orderId: order._id } }
       );
-    });
+      return res.status(duplicate ? 200 : 201).send(order);
+    } catch (persistErr) {
+      if (persistErr.outOfStockItems) {
+        console.error(
+          `[CRITICAL] Paid Cashfree order ${cfOrderId} failed stock reservation:`,
+          persistErr.outOfStockItems
+        );
+      }
+      return res.status(persistErr.statusCode || 500).send({
+        message: persistErr.message,
+        ...(persistErr.outOfStockItems ? { outOfStockItems: persistErr.outOfStockItems } : {}),
+      });
+    }
   } catch (err) {
     const cfError = err?.response?.data;
     console.error("Cashfree verify order error:", cfError || err.message);
@@ -1572,8 +1671,16 @@ const getOrderCustomer = async (req, res) => {
 };
 const getOrderById = async (req, res) => {
   try {
-    // console.log("getOrderById");
     const order = await Order.findById(req.params.id);
+    if (!order) {
+      return res.status(404).send({ message: "Order not found." });
+    }
+
+    const isOwner = order.user && String(order.user) === String(req.user?._id);
+    const isAdminUser = !isOwner && Boolean(await resolveActiveAdmin(req.user));
+    if (!isOwner && !isAdminUser) {
+      return res.status(403).send({ message: "Unauthorized access to order." });
+    }
 
     // Populate brand names in cart items
     let orderWithBrandNames = await populateBrandNames(order.toObject());
@@ -1698,6 +1805,7 @@ module.exports = {
   addRazorpayOrder,
   createOrderByCashfree,
   verifyCashfreePaymentAndCreateOrder,
+  persistVerifiedOrderWithStock,
   sendEmailInvoiceToCustomer,
   requestRefund,
 };

@@ -77,7 +77,7 @@ router.post("/signup", registerCustomerDirect);
 router.post("/wholesaler", isAuth, isAdmin, createWholesaler);
 
 // Delete uploaded Cloudinary asset
-router.post("/cloudinary-delete", deleteCloudinaryAsset);
+router.post("/cloudinary-delete", isAuth, deleteCloudinaryAsset);
 
 // Server-side cloudinary upload endpoint (accepts data URL)
 router.post("/cloudinary-upload", async (req, res) => {
@@ -106,7 +106,7 @@ router.get("/cloudinary-status", (req, res) => {
 });
 
 // Send credentials to wholesaler
-router.post('/send-credentials/:id', async (req, res) => {
+router.post('/send-credentials/:id', isAuth, isAdmin, async (req, res) => {
   try {
     const controller = require('../controller/customerController');
     return controller.sendCredentials(req, res);

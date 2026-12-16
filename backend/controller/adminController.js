@@ -51,14 +51,18 @@ const registerAdmin = async (req, res) => {
 
 const loginAdmin = async (req, res) => {
   try {
-    const admin = await Admin.findOne({ email: req.body.email });
+    const email = typeof req.body?.email === "string" ? req.body.email.trim() : "";
+    const password = typeof req.body?.password === "string" ? req.body.password : "";
 
+    if (!email || !password) {
+      return res.status(401).send({
+        message: "Invalid Email or password!",
+      });
+    }
 
-console.log("Request Body:", req.body);
-console.log("Admin:", admin);
+    const admin = await Admin.findOne({ email });
 
-    
-    if (admin && bcrypt.compareSync(req.body.password, admin.password)) {
+    if (admin && admin.password && bcrypt.compareSync(password, admin.password)) {
       if (admin?.status === "Inactive") {
         return res.status(403).send({
           message:
@@ -132,23 +136,43 @@ const forgetPassword = async (req, res) => {
 };
 
 const resetPassword = async (req, res) => {
-  const token = req.body.token;
-  const { email } = jwt.decode(token);
-  const staff = await Admin.findOne({ email: email });
+  try {
+    const token = req.body?.token;
+    const newPassword = req.body?.newPassword;
+    if (!token || typeof token !== "string") {
+      return res.status(400).send({ message: "Reset token is required!" });
+    }
+    if (!newPassword || typeof newPassword !== "string" || newPassword.length < 6) {
+      return res.status(400).send({ message: "Password must be at least 6 characters." });
+    }
 
-  if (token) {
-    jwt.verify(token, process.env.JWT_SECRET_FOR_VERIFY || "fallback_jwt_verify_secret", (err, decoded) => {
-      if (err) {
-        return res.status(500).send({
-          message: "Token expired, please try again!",
-        });
-      } else {
-        staff.password = bcrypt.hashSync(req.body.newPassword);
-        staff.save();
-        res.send({
-          message: "Your password change successful, you can login now!",
-        });
-      }
+    let decoded;
+    try {
+      decoded = jwt.verify(
+        token,
+        process.env.JWT_SECRET_FOR_VERIFY || "fallback_jwt_verify_secret"
+      );
+    } catch (_) {
+      return res.status(401).send({
+        message: "Token expired, please try again!",
+      });
+    }
+
+    const staff = await Admin.findOne({ email: decoded?.email });
+    if (!staff) {
+      return res.status(404).send({
+        message: "Admin/Staff Not found!",
+      });
+    }
+
+    staff.password = bcrypt.hashSync(newPassword);
+    await staff.save();
+    return res.send({
+      message: "Your password change successful, you can login now!",
+    });
+  } catch (err) {
+    return res.status(500).send({
+      message: err.message,
     });
   }
 };
@@ -226,7 +250,7 @@ const getAllStaff = async (req, res) => {
       ];
     }
 
-    const admins = await Admin.find(query).sort({ createdAt: -1 });
+    const admins = await Admin.find(query).select("-password").sort({ createdAt: -1 });
     res.send(admins);
   } catch (err) {
     res.status(500).send({
@@ -237,7 +261,7 @@ const getAllStaff = async (req, res) => {
 
 const getStaffById = async (req, res) => {
   try {
-    const admin = await Admin.findById(req.params.id);
+    const admin = await Admin.findById(req.params.id).select("-password");
     res.send(admin);
   } catch (err) {
     res.status(500).send({
@@ -248,26 +272,38 @@ const getStaffById = async (req, res) => {
 
 const updateStaff = async (req, res) => {
   try {
+    const callerRole = req.admin?.role || req.user?.role;
+    const canManageStaffRoles = callerRole === "Super Admin" || callerRole === "Admin";
+    const isSelfUpdate = String(req.user?._id) === String(req.params.id);
+
+    if (!isSelfUpdate && !canManageStaffRoles) {
+      return res.status(403).send({
+        message: "Only Admin or Super Admin can modify other staff accounts.",
+      });
+    }
+
     const admin = await Admin.findOne({ _id: req.params.id });
 
     if (admin) {
-      admin.name = { ...admin.name, ...req.body.name };
-      admin.email = req.body.email;
-      admin.phone = req.body.phone;
-      admin.role = req.body.role;
-      admin.access_list = req.body.access_list;
-      admin.joiningData = req.body.joiningDate;
-      // admin.password =
-      //   req.body.password !== undefined
-      //     ? bcrypt.hashSync(req.body.password)
-      //     : admin.password;
+      if (req.body.name !== undefined) {
+        admin.name = { ...admin.name, ...req.body.name };
+      }
+      if (req.body.email !== undefined) admin.email = req.body.email;
+      if (req.body.phone !== undefined) admin.phone = req.body.phone;
+      if (req.body.image !== undefined) admin.image = req.body.image;
 
-      admin.image = req.body.image;
+      if (canManageStaffRoles) {
+        if (req.body.role !== undefined) admin.role = req.body.role;
+        if (req.body.access_list !== undefined) admin.access_list = req.body.access_list;
+        if (req.body.joiningDate !== undefined) admin.joiningData = req.body.joiningDate;
+      }
+
       const updatedAdmin = await admin.save();
       const token = signInToken(updatedAdmin);
 
+      const effectiveAccess = mergeAccessList(updatedAdmin.role, updatedAdmin?.access_list);
       const { data, iv } = handleEncryptData([
-        ...updatedAdmin?.access_list,
+        ...effectiveAccess,
         updatedAdmin.role,
       ]);
       res.send({
