@@ -39,17 +39,18 @@ const getGlobalSetting = async (req, res) => {
     }
     const setting = globalSetting.setting || {};
     setting.default_currency = "₹";
+    setting.default_time_zone = "Asia/Kolkata";
     setting.company_name = "AQOSU FARMACYKART PRIVATE LIMITED";
     setting.address =
-      "GF D-90, KH NO-1100, RAJNAGAR COLONY, BEHTA HAJIPUR, LONI BORDER, LONI, GHAZIABAD, UTTAR PRADESH, Landmark: NEAR MUNISH PUBLIC, Pin: 201102";
+      "GF, D-98, KH NO-1108, RAJNAGAR COLONY, BEHTA HAJIPUR, LONI BORDER, LONI, GHAZIABAD, UTTAR PRADESH, 201102";
     setting.shop_name = "Farmacykart";
-    setting.vat_number = "09AAZCA5886C1ZV";
+    setting.vat_number = "09AAZCA9866C1ZV";
     setting.post_code = "201102";
     setting.contact = "07112255930";
     setting.email = "info.farmacykart@gmail.com";
-    setting.website = "farmacykart.com";
-    setting.gstin = "09AAZCA5886C1ZV";
-    setting.dl_number = "UP14200002337, UP14210002215";
+    setting.website = "https://farmacykart.com";
+    setting.gstin = "09AAZCA9866C1ZV";
+    setting.dl_number = "UP14200004131, UP1420B002337, UP14210004126, UP1421B002315";
     // Build an absolute URL for the logo so both admin and frontend
     // can display it without needing the file in their own public dirs.
     const protocol = req.headers["x-forwarded-proto"] || req.protocol || "http";

@@ -81,13 +81,13 @@ const Invoice = ({ data, printRef, globalSetting, currency }) => {
                 </p>
                 <p className=" text-sm text-gray-600 leading-snug">
                   {globalSetting?.address ||
-                    "GF D-90, KH NO-1100, RAJNAGAR COLONY, BEHTA HAJIPUR, LONI BORDER, LONI, GHAZIABAD, UTTAR PRADESH, Landmark: NEAR MUNISH PUBLIC, Pin: 201102"}
+                    "GF, D-98, KH NO-1108, RAJNAGAR COLONY, BEHTA HAJIPUR, LONI BORDER, LONI, GHAZIABAD, UTTAR PRADESH, 201102"}
                 </p>
                 {/* Email */}
                <div  className="flex gap-x-3">
                   <div className="flex gap-x-2 text-sm text-gray-600 leading-snug mt-0.5">
                     <div className="font-semibold">Email:</div>
-                    <div>{globalSetting?.email || "farmacykart@gmail.com"}</div>
+                    <div>{globalSetting?.email || "info.farmacykart@gmail.com"}</div>
                   </div>
 
                   <div className="flex gap-x-2 text-sm text-gray-600 leading-snug mt-0.5">
@@ -100,7 +100,7 @@ const Invoice = ({ data, printRef, globalSetting, currency }) => {
                   {/* GST */}
                   <div className="flex gap-x-2 text-sm text-gray-600 leading-snug mt-0.5">
                     <div className="font-semibold">GST NO.:</div>
-                    <div>{globalSetting?.gstin || "09AAZCA5886C1ZV"}</div>
+                    <div>{globalSetting?.gstin || "09AAZCA9866C1ZV"}</div>
                   </div>
                   {/* CIN */}
                   {globalSetting?.cin && (
@@ -113,7 +113,7 @@ const Invoice = ({ data, printRef, globalSetting, currency }) => {
                 {/* DL */}
                 <div className="flex gap-x-2 text-sm text-gray-600 leading-snug mt-0.5">
                   <div className="font-semibold">DL No:</div>
-                  <div>{globalSetting?.dl_number || "UP14200002337, UP14210002215"}</div>
+                  <div>{globalSetting?.dl_number || "UP14200004131, UP1420B002337, UP14210004126, UP1421B002315"}</div>
                 </div>
                 
               </div>

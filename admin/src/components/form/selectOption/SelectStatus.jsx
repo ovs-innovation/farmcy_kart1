@@ -28,8 +28,11 @@ const SelectStatus = ({ id, order }) => {
         <option value="status" defaultValue hidden>
           {order?.status}
         </option>
-        <option defaultValue={order?.status === "Delivered"} value="Delivered">
-          Delivered
+        <option
+          defaultValue={order?.status === "Order Placed"}
+          value="Order Placed"
+        >
+          Order Placed
         </option>
         <option defaultValue={order?.status === "Pending"} value="Pending">
           Pending
@@ -39,6 +42,15 @@ const SelectStatus = ({ id, order }) => {
           value="Processing"
         >
           Processing
+        </option>
+        <option
+          defaultValue={order?.status === "Order On The Way"}
+          value="Order On The Way"
+        >
+          Order On The Way
+        </option>
+        <option defaultValue={order?.status === "Delivered"} value="Delivered">
+          Delivered
         </option>
         <option defaultValue={order?.status === "Cancel"} value="Cancel">
           Cancel

@@ -122,17 +122,20 @@ const useFilter = (data) => {
     const date = new Date();
     date.setDate(date.getDate() - time);
     let services = data?.map((el) => {
+      const orderDateSource = el?.createdAt || el?.updatedAt;
       let newDate;
       try {
         const timeZone = globalSetting?.default_time_zone && globalSetting.default_time_zone.trim() !== "" 
           ? globalSetting.default_time_zone 
-          : undefined;
-        newDate = new Date(el?.updatedAt).toLocaleString("en-US", 
-          timeZone ? { timeZone } : undefined
-        );
+          : "Asia/Kolkata";
+        newDate = new Date(orderDateSource).toLocaleString("en-US", {
+          timeZone,
+        });
       } catch (error) {
-        // If timezone is invalid, use default locale string without timezone
-        newDate = new Date(el?.updatedAt).toLocaleString("en-US");
+        // Fallback to IST if configured timezone is invalid
+        newDate = new Date(orderDateSource).toLocaleString("en-US", {
+          timeZone: "Asia/Kolkata",
+        });
       }
       const newObj = {
         ...el,

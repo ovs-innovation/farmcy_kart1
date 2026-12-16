@@ -59,7 +59,7 @@ const OrderTable = ({ orders, visibleColumns = {} }) => {
             {columns.time && (
               <TableCell className="whitespace-nowrap">
                 <span className="text-sm">
-                  {showDateTimeFormat(order?.updatedDate)}
+                  {showDateTimeFormat(order?.updatedDate || order?.createdAt)}
                 </span>
               </TableCell>
             )}

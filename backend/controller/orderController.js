@@ -338,6 +338,18 @@ const updateOrder = async (req, res) => {
     }
 
     const updateData = { status };
+    if (
+      status === "Delivered" &&
+      ["cod", "cash"].includes(String(order.paymentMethod || "").toLowerCase()) &&
+      order.paymentStatus !== "Paid"
+    ) {
+      const now = new Date();
+      updateData.paymentStatus = "Paid";
+      updateData.paymentCollectedAt = now;
+      if (!order.paidAt) {
+        updateData.paidAt = now;
+      }
+    }
     if (courierName) updateData.courierName = courierName;
     if (trackingNumber) updateData.trackingNumber = trackingNumber;
     if (trackingUrl) updateData.trackingUrl = trackingUrl;
