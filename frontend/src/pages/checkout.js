@@ -160,22 +160,31 @@ const Checkout = () => {
 
   const selectedPaymentMethod = watch("paymentMethod");
 
-  // Update form values when selected address changes
-  React.useEffect(() => {
-    if (selectedAddress && setValue) {
-      const nameParts = (selectedAddress.name || "").split(" ");
+  // Populate form fields from a selected delivery address with customer phone fallback
+  const selectDeliveryAddress = React.useCallback(
+    (addressObj) => {
+      if (!addressObj || !setValue) return;
+      const nameParts = (addressObj.name || "").trim().split(/\s+/);
       setValue("firstName", nameParts[0] || "");
       setValue("lastName", nameParts.slice(1).join(" ") || "");
       setValue("email", getDisplayEmail(userInfo) || "");
-      setValue("contact", selectedAddress.phone || "");
-      setValue("address", selectedAddress.address || "");
+      setValue("contact", addressObj.phone || userInfo?.phone || "");
+      setValue("address", addressObj.address || "");
       setValue("address2", "");
-      setValue("city", selectedAddress.city || "");
-      setValue("state", selectedAddress.country || "");
-      setValue("country", selectedAddress.country || "India");
-      setValue("zipCode", selectedAddress.zipCode || "");
+      setValue("city", addressObj.city || "");
+      setValue("state", addressObj.country || "");
+      setValue("country", addressObj.country || "India");
+      setValue("zipCode", addressObj.zipCode || "");
+    },
+    [setValue, userInfo]
+  );
+
+  // Update form values when selected address changes
+  React.useEffect(() => {
+    if (selectedAddress) {
+      selectDeliveryAddress(selectedAddress);
     }
-  }, [selectedAddress, setValue, userInfo]);
+  }, [selectedAddress, selectDeliveryAddress]);
 
   // Calculate totals for order summary based on selected items
   const calculateTotals = () => {
@@ -594,29 +603,7 @@ const Checkout = () => {
                                 key={address._id || address.id || Math.random()}
                                 onClick={() => {
                                   setSelectedAddress(address);
-                                  // Update form values immediately when address is selected
-                                  const nameParts = (address.name || "").split(
-                                    " ",
-                                  );
-                                  setValue("firstName", nameParts[0] || "");
-                                  setValue(
-                                    "lastName",
-                                    nameParts.slice(1).join(" ") || "",
-                                  );
-                                  setValue(
-                                    "email",
-                                    getDisplayEmail(userInfo) || "",
-                                  );
-                                  setValue("contact", address.phone || "");
-                                  setValue("address", address.address || "");
-                                  setValue("address2", "");
-                                  setValue("city", address.city || "");
-                                  setValue("state", address.country || "");
-                                  setValue(
-                                    "country",
-                                    address.country || "India",
-                                  );
-                                  setValue("zipCode", address.zipCode || "");
+                                  selectDeliveryAddress(address);
                                 }}
                                 className={`border-2 rounded-lg p-3 sm:p-4 cursor-pointer transition-all ${
                                   isSelected
@@ -634,43 +621,7 @@ const Checkout = () => {
                                         checked={isSelected}
                                         onChange={() => {
                                           setSelectedAddress(address);
-                                          const nameParts = (
-                                            address.name || ""
-                                          ).split(" ");
-                                          setValue(
-                                            "firstName",
-                                            nameParts[0] || "",
-                                          );
-                                          setValue(
-                                            "lastName",
-                                            nameParts.slice(1).join(" ") || "",
-                                          );
-                                          setValue(
-                                            "email",
-                                            getDisplayEmail(userInfo) || "",
-                                          );
-                                          setValue(
-                                            "contact",
-                                            address.phone || "",
-                                          );
-                                          setValue(
-                                            "address",
-                                            address.address || "",
-                                          );
-                                          setValue("address2", "");
-                                          setValue("city", address.city || "");
-                                          setValue(
-                                            "state",
-                                            address.country || "",
-                                          );
-                                          setValue(
-                                            "country",
-                                            address.country || "India",
-                                          );
-                                          setValue(
-                                            "zipCode",
-                                            address.zipCode || "",
-                                          );
+                                          selectDeliveryAddress(address);
                                         }}
                                         className="h-5 w-5 text-store-600 focus:ring-store-500 border-gray-300 cursor-pointer"
                                       />
@@ -1203,6 +1154,11 @@ const Checkout = () => {
                               {storeSetting?.cod_status && (
                                 <option value="Cash">Cash on Delivery</option>
                               )}
+                              {storeSetting?.cashfree_status && (
+                                <option value="Cashfree">
+                                  Online Payment (UPI / Cards / NetBanking)
+                                </option>
+                              )}
                               {storeSetting?.razorpay_status && (
                                 <option value="RazorPay">UPI / RazorPay</option>
                               )}
@@ -1229,9 +1185,11 @@ const Checkout = () => {
                         <div className="text-sm font-medium text-gray-700 shrink-0">
                           {selectedPaymentMethod === "Cash"
                             ? "COD"
-                            : selectedPaymentMethod === "RazorPay"
-                              ? "UPI"
-                              : ""}
+                            : selectedPaymentMethod === "Cashfree"
+                              ? "Cashfree"
+                              : selectedPaymentMethod === "RazorPay"
+                                ? "UPI"
+                                : ""}
                         </div>
                       )}
                     </div>

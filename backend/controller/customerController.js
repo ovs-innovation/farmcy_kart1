@@ -1606,13 +1606,15 @@ const completeProfile = async (req, res) => {
     if (!name || !String(name).trim()) {
       return res.status(400).send({ message: "Name is required." });
     }
-    if (!phone || !normalizePhone(phone)) {
-      return res.status(400).send({ message: "Valid phone number is required." });
-    }
 
     const customer = await Customer.findById(userId);
     if (!customer) {
       return res.status(404).send({ message: "Customer not found." });
+    }
+
+    const effectivePhone = normalizePhone(phone) || normalizePhone(customer.phone);
+    if (!effectivePhone) {
+      return res.status(400).send({ message: "Valid phone number is required." });
     }
 
     const emailInput = email ? String(email).toLowerCase().trim() : "";
@@ -1629,12 +1631,12 @@ const completeProfile = async (req, res) => {
     if (gender) customer.gender = gender;
     if (dob) customer.dob = dob;
 
-    if (phone) customer.phone = normalizePhone(phone);
+    customer.phone = effectivePhone;
     if (city) customer.city = city;
     if (country) customer.country = country;
     if (zipCode) customer.zipCode = zipCode;
 
-    const shipPhone = normalizePhone(phone) || customer.phone;
+    const shipPhone = effectivePhone;
     if (address && !customer.shippingAddress?.length) {
       customer.shippingAddress = [
         {

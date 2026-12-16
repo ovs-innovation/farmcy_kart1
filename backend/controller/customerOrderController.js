@@ -39,6 +39,15 @@ const {
   isFakeName,
 } = require("../lib/customer-profile-validation");
 const { verifyRazorpayPaymentSignature } = require("../lib/razorpay-verification");
+const {
+  resolveCashfreeConfig,
+  sanitizeCashfreeCustomerPhone,
+  sanitizeCashfreeCustomerEmail,
+  createCashfreeOrder,
+  fetchCashfreeOrder,
+  fetchCashfreeOrderPayments,
+} = require("../lib/cashfree");
+const crypto = require("crypto");
 const { createAdminOrderNotification } = require("../lib/admin-order-notifications");
 
 const { notifyCustomerInbox } = require("../lib/customer-inbox-notifications");
@@ -624,7 +633,7 @@ const addOrder = async (req, res) => {
       return res.status(401).send({ message: "Authentication required to place an order." });
     }
 
-    const profileCheck = await assertCustomerProfileForOrder(req.user._id);
+    const profileCheck = await assertCustomerReadyForOrder(req.user._id, req.body.user_info || {});
     if (!profileCheck.ok) {
       return res.status(400).send({ message: profileCheck.message });
     }
@@ -949,7 +958,7 @@ const addRazorpayOrder = async (req, res) => {
       return res.status(401).send({ message: "Authentication required for online payment orders." });
     }
 
-    const profileCheck = await assertCustomerProfileForOrder(req.user._id);
+    const profileCheck = await assertCustomerReadyForOrder(req.user._id, req.body.user_info || {});
     if (!profileCheck.ok) {
       return res.status(400).send({ message: profileCheck.message });
     }
@@ -1057,6 +1066,401 @@ const addRazorpayOrder = async (req, res) => {
   } catch (err) {
     res.status(500).send({
       message: err.message,
+    });
+  }
+};
+
+const ALLOWED_RETURN_HOSTS = new Set([
+  "farmacykart.com",
+  "www.farmacykart.com",
+  "localhost",
+  "127.0.0.1",
+]);
+
+const resolveSafeCashfreeReturnUrl = (rawReturnUrl) => {
+  const fallbackBase = (process.env.STORE_URL || "https://farmacykart.com").replace(/\/+$/, "");
+  const fallbackUrl = `${fallbackBase}/checkout?cf_order_id={order_id}`;
+  if (!rawReturnUrl || typeof rawReturnUrl !== "string") return fallbackUrl;
+
+  try {
+    const parsed = new URL(rawReturnUrl);
+    if (!["http:", "https:"].includes(parsed.protocol)) return fallbackUrl;
+    if (!ALLOWED_RETURN_HOSTS.has(parsed.hostname.toLowerCase())) return fallbackUrl;
+    const cleanPath = parsed.pathname.replace(/\/+$/, "") || "/checkout";
+    return `${parsed.origin}${cleanPath}?cf_order_id={order_id}`;
+  } catch (_) {
+    return fallbackUrl;
+  }
+};
+
+const resolveSafeCashfreeNotifyUrl = (req) => {
+  const configuredApiUrl = (process.env.API_URL || "").trim().replace(/\/+$/, "");
+  if (configuredApiUrl && configuredApiUrl.startsWith("https://")) {
+    return `${configuredApiUrl}/api/webhook/cashfree`;
+  }
+  const host = req?.get?.("host") || "";
+  if (host && !host.includes("localhost") && !host.includes("127.0.0.1")) {
+    const proto = req.headers["x-forwarded-proto"] || req.protocol || "https";
+    return `${proto}://${host}/api/webhook/cashfree`;
+  }
+  return null;
+};
+
+const createOrderByCashfree = async (req, res) => {
+  try {
+    if (!req.user?._id) {
+      return res.status(401).send({ message: "Authentication required to initiate payment." });
+    }
+
+    const profileCheck = await assertCustomerReadyForOrder(req.user._id, req.body.user_info || {});
+    if (!profileCheck.ok) {
+      return res.status(400).send({ message: profileCheck.message });
+    }
+
+    const {
+      key: checkoutRequestId,
+      error: keyError,
+      status: keyStatus,
+    } = extractAndValidateCheckoutRequestId(req);
+
+    if (keyError) {
+      return res.status(keyStatus || 400).send({ message: keyError });
+    }
+
+    if (checkoutRequestId) {
+      const existingOrder = await Order.findOne({ checkoutRequestId });
+      if (existingOrder) {
+        if (existingOrder.user?.toString() !== req.user._id.toString()) {
+          return res.status(400).send({ message: "Idempotency key payload mismatch." });
+        }
+        return res.status(200).send({ alreadyPaid: true, order: existingOrder });
+      }
+    }
+
+    const storeSetting = await Setting.findOne({ name: "storeSetting" });
+    const cashfreeConfig = resolveCashfreeConfig(storeSetting);
+
+    if (!cashfreeConfig.enabled) {
+      return res.status(400).send({
+        message: cashfreeConfig.hasCredentials
+          ? "Cashfree payment gateway is disabled in store settings."
+          : "Cashfree API credentials are not configured.",
+      });
+    }
+
+    const couponCode = req.body.coupon?.couponCode || req.body.couponCode || null;
+    const userShippingCost = req.body.shippingCost || 0;
+
+    let financials;
+    try {
+      financials = await recalculateOrderFinancials({
+        cart: req.body.cart || [],
+        couponCode,
+        userShippingCost,
+      });
+    } catch (finErr) {
+      return res.status(400).send({ message: finErr.message });
+    }
+
+    const outOfStockItems = await checkStock(financials.cartWithTax);
+    if (outOfStockItems.length > 0) {
+      return res.status(400).send({
+        message: "Some items in your cart are out of stock.",
+        outOfStockItems,
+      });
+    }
+
+    if (!Number.isFinite(financials.total) || financials.total <= 0) {
+      return res.status(400).send({
+        message: "Order total must be greater than 0 for online payment.",
+      });
+    }
+
+    const customer = profileCheck.customer;
+    const userInfo = req.body.user_info || {};
+    const cfOrderId = `FK_${Date.now()}_${crypto.randomBytes(3).toString("hex")}`;
+    const customerName =
+      String(userInfo.name || customer.name || "Farmacykart Customer").trim().slice(0, 100);
+    const customerEmail = sanitizeCashfreeCustomerEmail(
+      userInfo.email || customer.email,
+      req.user._id
+    );
+    const customerPhone = sanitizeCashfreeCustomerPhone(
+      userInfo.contact || customer.phone
+    );
+
+    const returnUrl = resolveSafeCashfreeReturnUrl(req.body.returnUrl);
+    const notifyUrl = resolveSafeCashfreeNotifyUrl(req);
+
+    const payload = {
+      order_id: cfOrderId,
+      order_amount: Number(financials.total.toFixed(2)),
+      order_currency: "INR",
+      customer_details: {
+        customer_id: String(req.user._id),
+        customer_name: customerName,
+        customer_email: customerEmail,
+        customer_phone: customerPhone,
+      },
+      order_meta: {
+        return_url: returnUrl,
+        ...(notifyUrl ? { notify_url: notifyUrl } : {}),
+      },
+      order_note: `Farmacykart checkout (${financials.cartWithTax.length} items)`,
+    };
+
+    const cfOrder = await createCashfreeOrder(payload, cashfreeConfig);
+    if (!cfOrder || !cfOrder.payment_session_id) {
+      return res.status(502).send({
+        message: "Cashfree did not return a payment session. Please try again.",
+      });
+    }
+
+    return res.status(200).send({
+      cfOrderId: cfOrder.order_id,
+      cfInternalOrderId: cfOrder.cf_order_id,
+      paymentSessionId: cfOrder.payment_session_id,
+      orderAmount: cfOrder.order_amount,
+      orderCurrency: cfOrder.order_currency || "INR",
+      environment: cashfreeConfig.env,
+      financials: {
+        subTotal: financials.subTotal,
+        shippingCost: financials.shippingCost,
+        discount: financials.discount,
+        total: financials.total,
+      },
+    });
+  } catch (err) {
+    const cfError = err?.response?.data;
+    console.error("Cashfree order creation error:", cfError || err.message);
+    return res.status(500).send({
+      message:
+        cfError?.message ||
+        err.message ||
+        "Failed to initialize Cashfree payment order.",
+    });
+  }
+};
+
+const verifyCashfreePaymentAndCreateOrder = async (req, res) => {
+  try {
+    if (!req.user?._id) {
+      return res.status(401).send({ message: "Authentication required for online payment orders." });
+    }
+
+    const cfOrderId = String(req.body.cfOrderId || req.body.order_id || "").trim();
+    if (!cfOrderId) {
+      return res.status(400).send({ message: "Cashfree order ID is required for verification." });
+    }
+
+    const profileCheck = await assertCustomerReadyForOrder(req.user._id, req.body.user_info || {});
+    if (!profileCheck.ok) {
+      return res.status(400).send({ message: profileCheck.message });
+    }
+
+    const {
+      key: checkoutRequestId,
+      error: keyError,
+      status: keyStatus,
+    } = extractAndValidateCheckoutRequestId(req);
+
+    if (keyError) {
+      return res.status(keyStatus || 400).send({ message: keyError });
+    }
+
+    if (checkoutRequestId) {
+      const existingByReq = await Order.findOne({ checkoutRequestId });
+      if (existingByReq) {
+        if (existingByReq.user?.toString() !== req.user._id.toString()) {
+          return res.status(400).send({ message: "Idempotency key payload mismatch." });
+        }
+        return res.status(200).send(existingByReq);
+      }
+    }
+
+    const existingByCfOrder = await Order.findOne({ "cardInfo.cashfree_order_id": cfOrderId });
+    if (existingByCfOrder) {
+      if (existingByCfOrder.user?.toString() !== req.user._id.toString()) {
+        return res.status(403).send({ message: "Unauthorized access to Cashfree order." });
+      }
+      return res.status(200).send(existingByCfOrder);
+    }
+
+    const storeSetting = await Setting.findOne({ name: "storeSetting" });
+    const cashfreeConfig = resolveCashfreeConfig(storeSetting);
+    if (!cashfreeConfig.hasCredentials) {
+      return res.status(400).send({ message: "Cashfree API credentials are not configured." });
+    }
+
+    const cfOrder = await fetchCashfreeOrder(cfOrderId, cashfreeConfig);
+    if (!cfOrder || cfOrder.order_id !== cfOrderId) {
+      return res.status(404).send({ message: "Cashfree order record not found." });
+    }
+
+    const cfCustomerId = cfOrder.customer_details?.customer_id;
+    if (cfCustomerId && String(cfCustomerId) !== String(req.user._id)) {
+      return res.status(403).send({ message: "Cashfree order does not belong to current customer." });
+    }
+
+    let cfPayments = [];
+    try {
+      const paymentsRes = await fetchCashfreeOrderPayments(cfOrderId, cashfreeConfig);
+      cfPayments = Array.isArray(paymentsRes) ? paymentsRes : [];
+    } catch (payErr) {
+      console.warn("Could not fetch Cashfree payment attempts:", payErr?.message);
+    }
+
+    if (cfOrder.order_status !== "PAID") {
+      const latestAttempt = cfPayments[0];
+      return res.status(400).send({
+        message:
+          latestAttempt?.payment_message ||
+          `Payment is not completed (status: ${cfOrder.order_status}).`,
+        paymentStatus: cfOrder.order_status,
+      });
+    }
+
+    const couponCode = req.body.coupon?.couponCode || req.body.couponCode || null;
+    const userShippingCost = req.body.shippingCost || 0;
+
+    let financials;
+    try {
+      financials = await recalculateOrderFinancials({
+        cart: req.body.cart || [],
+        couponCode,
+        userShippingCost,
+      });
+    } catch (finErr) {
+      return res.status(400).send({ message: finErr.message });
+    }
+
+    const paidAmount = Number(cfOrder.order_amount);
+    if (!Number.isFinite(paidAmount) || Math.abs(paidAmount - financials.total) > 1) {
+      return res.status(400).send({
+        message: "Paid amount does not match calculated order total.",
+      });
+    }
+
+    const outOfStockItems = await checkStock(financials.cartWithTax);
+    if (outOfStockItems.length > 0) {
+      return res.status(400).send({
+        message: "Some items in your cart are out of stock.",
+        outOfStockItems,
+      });
+    }
+
+    let stockReservation;
+    let session = null;
+    try {
+      if (mongoose.connection.readyState === 1 && typeof mongoose.startSession === "function") {
+        try {
+          session = await mongoose.startSession();
+        } catch (_) {
+          session = null;
+        }
+      }
+
+      if (session) {
+        await session.withTransaction(async () => {
+          stockReservation = await reserveStockAtomically(financials.cartWithTax, session);
+          if (!stockReservation.ok) {
+            throw new Error(stockReservation.error);
+          }
+        });
+        session.endSession();
+      } else {
+        stockReservation = await reserveStockAtomically(financials.cartWithTax);
+        if (!stockReservation.ok) {
+          return res.status(400).send({ message: stockReservation.error });
+        }
+      }
+    } catch (stockErr) {
+      if (session) session.endSession();
+      return res.status(400).send({ message: stockErr.message || "Failed to reserve stock." });
+    }
+
+    const successPayment =
+      cfPayments.find((p) => p.payment_status === "SUCCESS") || cfPayments[0] || {};
+    const userInfo = applyCustomerProfileToUserInfo(
+      req.body.user_info || {},
+      profileCheck.customer
+    );
+
+    const newOrderData = {
+      ...req.body,
+      user_info: userInfo,
+      cart: financials.cartWithTax,
+      subTotal: financials.subTotal,
+      taxSummary: financials.taxSummary,
+      discount: financials.discount,
+      coupon: financials.coupon,
+      shippingCost: financials.shippingCost,
+      total: financials.total,
+      user: req.user._id,
+      paymentMethod: "Cashfree",
+      paymentStatus: "Paid",
+      paidAt: successPayment.payment_completion_time
+        ? new Date(successPayment.payment_completion_time)
+        : new Date(),
+      shiprocketSyncStatus: "Pending",
+      cardInfo: {
+        gateway: "Cashfree",
+        environment: cashfreeConfig.env,
+        cashfree_order_id: cfOrderId,
+        cf_order_id: cfOrder.cf_order_id,
+        cf_payment_id: successPayment.cf_payment_id,
+        bank_reference: successPayment.bank_reference,
+        payment_group: successPayment.payment_group,
+        payment_method: successPayment.payment_method,
+        payment_status: cfOrder.order_status,
+        order_amount: paidAmount,
+      },
+    };
+
+    if (checkoutRequestId) {
+      newOrderData.checkoutRequestId = checkoutRequestId;
+    } else {
+      delete newOrderData.checkoutRequestId;
+    }
+
+    const newOrder = new Order(newOrderData);
+    let order;
+    try {
+      order = await newOrder.save();
+    } catch (saveErr) {
+      if (stockReservation?.reservedItems) {
+        await rollbackReservedStock(stockReservation.reservedItems);
+      }
+      if (saveErr.code === 11000 && checkoutRequestId) {
+        const existingDoc = await Order.findOne({ checkoutRequestId });
+        if (existingDoc) {
+          return res.status(200).send(existingDoc);
+        }
+      }
+      throw saveErr;
+    }
+
+    res.status(201).send(order);
+
+    sendOrderNotifications(order);
+
+    createShiprocketOrderForOrder(order).catch(async (srErr) => {
+      console.error("Backend Shiprocket order sync failed (Cashfree):", srErr.message);
+      await Order.updateOne(
+        { _id: order._id },
+        {
+          $set: {
+            shiprocketSyncStatus: "Failed",
+            shiprocketLastError: srErr.message,
+          },
+        }
+      );
+    });
+  } catch (err) {
+    const cfError = err?.response?.data;
+    console.error("Cashfree verify order error:", cfError || err.message);
+    return res.status(500).send({
+      message: cfError?.message || err.message || "Failed to verify Cashfree payment.",
     });
   }
 };
@@ -1292,6 +1696,8 @@ module.exports = {
   createPaymentIntent,
   createOrderByRazorPay,
   addRazorpayOrder,
+  createOrderByCashfree,
+  verifyCashfreePaymentAndCreateOrder,
   sendEmailInvoiceToCustomer,
   requestRefund,
 };

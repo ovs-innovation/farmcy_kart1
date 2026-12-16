@@ -25,6 +25,14 @@ const OrderServices = {
     return requests.post("/order/create/razorpay", body);
   },
 
+  createOrderByCashfree: async (body, headers) => {
+    return requests.post("/order/create/cashfree", body, headers);
+  },
+
+  verifyCashfreeOrder: async (body, headers) => {
+    return requests.post("/order/verify/cashfree", body, headers);
+  },
+
   getOrderCustomer: async ({ page = 1, limit = 8 }) => {
     return requests.get(`/order?limit=${limit}&page=${page}`);
   },

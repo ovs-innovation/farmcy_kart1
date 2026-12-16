@@ -1,4 +1,4 @@
-import { PDFDownloadLink } from "@react-pdf/renderer";
+import { pdf } from "@react-pdf/renderer";
 import dynamic from "next/dynamic";
 import Link from "next/link";
 import { useRef, useEffect, useState, useContext } from "react";
@@ -23,6 +23,7 @@ import InvoiceForDownload from "@components/invoice/InvoiceForDownload";
 import OrderTracking from "@components/order/OrderTracking";
 import { setToken } from "@services/httpServices";
 import { UserContext } from "@context/UserContext";
+import { pickBrandLogo } from "@utils/brandAssets";
 
 const DEFAULT_REFUND_REASONS = [
   { _id: "1", title: "Damaged or defective product" },
@@ -86,8 +87,63 @@ const Order = ({ params }) => {
     enabled: !!orderId,
   });
 
-  const { showingTranslateValue, getNumberTwo, currency } = useUtilsFunction();
+  const { showingTranslateValue, getNumberTwo, currency, showingImage } = useUtilsFunction();
   const { storeCustomizationSetting, globalSetting } = useGetSetting();
+  const [isDownloadingInvoice, setIsDownloadingInvoice] = useState(false);
+
+  const handleDownloadInvoice = async () => {
+    if (!data || isDownloadingInvoice) return;
+    setIsDownloadingInvoice(true);
+    try {
+      const rawLogo = pickBrandLogo(
+        storeCustomizationSetting?.navbar?.logo,
+        storeCustomizationSetting?.footer?.block4_logo,
+        globalSetting?.logo
+      );
+      const normalizedLogo = showingImage(rawLogo);
+      const absoluteLogoUrl =
+        normalizedLogo && normalizedLogo.startsWith("/") && typeof window !== "undefined"
+          ? `${window.location.origin}${normalizedLogo}`
+          : normalizedLogo;
+
+      const buildBlob = (logoUrl) =>
+        pdf(
+          <InvoiceForDownload
+            data={data}
+            currency={currency}
+            globalSetting={globalSetting}
+            getNumberTwo={getNumberTwo}
+            logo={logoUrl}
+            isWholesaler={isWholesaler}
+          />
+        ).toBlob();
+
+      let blob;
+      try {
+        blob = await buildBlob(absoluteLogoUrl);
+      } catch (imgOrFontErr) {
+        console.warn("Retrying invoice PDF without logo:", imgOrFontErr?.message || imgOrFontErr);
+        blob = await buildBlob("");
+      }
+
+      const url = URL.createObjectURL(blob);
+      const anchor = document.createElement("a");
+      anchor.href = url;
+      anchor.download = `Invoice-${data?.invoice || data?._id}.pdf`;
+      document.body.appendChild(anchor);
+      anchor.click();
+      document.body.removeChild(anchor);
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } catch (err) {
+      console.error("Failed to generate invoice PDF:", err);
+      notifyError("Unable to generate PDF automatically. Opening print dialog instead.");
+      if (typeof window !== "undefined") {
+        window.print();
+      }
+    } finally {
+      setIsDownloadingInvoice(false);
+    }
+  };
 
   const handleCopyTracking = (num) => {
     navigator.clipboard.writeText(num);
@@ -149,34 +205,20 @@ const Order = ({ params }) => {
           </div>
           <div className="bg-white rounded-lg shadow-sm p-4 sm:p-8">
             <div className="flex flex-wrap gap-3 mb-8">
-              <PDFDownloadLink
-                document={
-                  <InvoiceForDownload
-                    data={data}
-                    currency={currency}
-                    globalSetting={globalSetting}
-                    getNumberTwo={getNumberTwo}
-                    logo={storeCustomizationSetting?.navbar?.logo}
-                    isWholesaler={isWholesaler}
-                  />
-                }
-                fileName={`Invoice-${data?.invoice || data?._id}`}
+              <button
+                type="button"
+                onClick={handleDownloadInvoice}
+                disabled={isDownloadingInvoice}
+                className="flex items-center justify-center bg-store-500 text-white transition-all font-serif text-sm font-semibold h-10 py-2 px-5 rounded-md hover:bg-store-600 shadow-sm disabled:opacity-60"
               >
-                {({ blob, url, loading, error }) =>
-                  loading ? (
-                    "Loading..."
-                  ) : (
-                    <button className="flex items-center justify-center bg-store-500 text-white transition-all font-serif text-sm font-semibold h-10 py-2 px-5 rounded-md hover:bg-store-600 shadow-sm">
-                      {showingTranslateValue(
-                        storeCustomizationSetting?.dashboard?.download_button
-                      )}{" "}
-                      <span className="ml-2 text-base">
-                        <IoCloudDownloadOutline />
-                      </span>
-                    </button>
-                  )
-                }
-              </PDFDownloadLink>
+                {isDownloadingInvoice
+                  ? "Preparing PDF..."
+                  : showingTranslateValue(storeCustomizationSetting?.dashboard?.download_button) ||
+                    "Download Invoice"}
+                <span className="ml-2 text-base">
+                  <IoCloudDownloadOutline />
+                </span>
+              </button>
 
               {data?.trackingNumber && (
                 <>
@@ -251,29 +293,15 @@ const Order = ({ params }) => {
               </div>
 
               <div className="flex flex-wrap items-center gap-3 w-full sm:w-auto">
-                <PDFDownloadLink
-                  document={
-                    <InvoiceForDownload
-                      data={data}
-                      currency={currency}
-                      globalSetting={globalSetting}
-                      getNumberTwo={getNumberTwo}
-                      logo={storeCustomizationSetting?.navbar?.logo}
-                      isWholesaler={isWholesaler}
-                    />
-                  }
-                  fileName={`Invoice-${data?.invoice || data?._id}`}
+                <button
+                  type="button"
+                  onClick={handleDownloadInvoice}
+                  disabled={isDownloadingInvoice}
+                  className="flex-1 sm:flex-none inline-flex items-center justify-center bg-blue-600 text-white font-serif text-sm font-semibold h-10 px-5 rounded-md hover:bg-blue-700 transition-all shadow-sm disabled:opacity-50"
                 >
-                  {({ loading }) => (
-                    <button
-                      disabled={loading}
-                      className="flex-1 sm:flex-none inline-flex items-center justify-center bg-blue-600 text-white font-serif text-sm font-semibold h-10 px-5 rounded-md hover:bg-blue-700 transition-all shadow-sm disabled:opacity-50"
-                    >
-                      <IoCloudDownloadOutline className="mr-2 text-base" />
-                      {loading ? "Preparing PDF..." : "Download Invoice"}
-                    </button>
-                  )}
-                </PDFDownloadLink>
+                  <IoCloudDownloadOutline className="mr-2 text-base" />
+                  {isDownloadingInvoice ? "Preparing PDF..." : "Download Invoice"}
+                </button>
 
                 <Link
                   href="/"

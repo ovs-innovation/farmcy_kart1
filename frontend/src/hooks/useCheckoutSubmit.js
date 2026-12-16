@@ -12,6 +12,7 @@ import { getUserSession } from "@lib/auth";
 import { UserContext } from "@context/UserContext";
 import { SidebarContext } from "@context/SidebarContext";
 import OrderServices from "@services/OrderServices";
+import { setToken } from "@services/httpServices";
 import useUtilsFunction from "./useUtilsFunction";
 import CouponServices from "@services/CouponServices";
 import { notifyError, notifySuccess } from "@utils/toast";
@@ -19,6 +20,9 @@ import CustomerServices from "@services/CustomerServices";
 import { isProfileComplete, getDisplayEmail } from "@utils/profileAuth";
 import ShiprocketServices from "@services/ShiprocketServices";
 import useCartDB from "@hooks/useCartDB";
+import { initCashfreeInstance } from "@lib/cashfreeSdk";
+
+const CASHFREE_PENDING_STORAGE_KEY = "pendingCashfreeCheckout";
 
 const useCheckoutSubmit = (storeSetting) => {
   const { dispatch } = useContext(UserContext);
@@ -43,15 +47,24 @@ const useCheckoutSubmit = (storeSetting) => {
   const [isCouponAvailable, setIsCouponAvailable] = useState(false);
   const [availableCoupons, setAvailableCoupons] = useState([]);
   const [selectedCouponCode, setSelectedCouponCode] = useState("");
-  // Selection state: unchecked by default (empty array)
-  const [selectedItemIds, setSelectedItemIds] = useState([]);
 
   const router = useRouter();
   const couponRef = useRef("");
   const isRemovingCouponRef = useRef(false);
+  const verifyingCfOrderRef = useRef(null);
+  const handleOrderSuccessRef = useRef(null);
   const [Razorpay] = useRazorpay();
   const { isEmpty, emptyCart, items, cartTotal, removeItem } = useCart();
   const { clearCartWithDB, removeItemWithDB } = useCartDB();
+
+  // Auto-select cart items by default (customers already added them to cart before checkout)
+  const [selectedItemIds, setSelectedItemIds] = useState(() =>
+    (items || []).map((i) => String(i.id))
+  );
+  const seenCartIdsRef = useRef(null);
+  if (seenCartIdsRef.current === null) {
+    seenCartIdsRef.current = new Set((items || []).map((i) => String(i.id)));
+  }
 
   // Compute selected items directly from items in cart and selectedItemIds
   const selectedItems = useMemo(() => {
@@ -69,16 +82,36 @@ const useCheckoutSubmit = (storeSetting) => {
     }, 0);
   }, [selectedItems]);
 
-  // Synchronize selectedItemIds when items are deleted from cart
+  // Auto-select newly hydrated/added cart items and prune removed ones
   useEffect(() => {
-    if (selectedItemIds.length > 0 && items) {
-      const validItemIds = new Set(items.map((i) => String(i.id)));
-      const filtered = selectedItemIds.filter((id) => validItemIds.has(String(id)));
-      if (filtered.length !== selectedItemIds.length) {
-        setSelectedItemIds(filtered);
+    const currentIds = (items || []).map((i) => String(i.id));
+    const currentSet = new Set(currentIds);
+
+    // Prune IDs that are no longer in the cart
+    for (const seenId of Array.from(seenCartIdsRef.current)) {
+      if (!currentSet.has(seenId)) {
+        seenCartIdsRef.current.delete(seenId);
       }
     }
-  }, [items, selectedItemIds]);
+
+    // Auto-select any newly appearing items (initial DB hydration or newly added items)
+    const newlyAddedIds = currentIds.filter((id) => !seenCartIdsRef.current.has(id));
+    newlyAddedIds.forEach((id) => seenCartIdsRef.current.add(id));
+
+    setSelectedItemIds((prev) => {
+      const next = prev.filter((id) => currentSet.has(String(id)));
+      newlyAddedIds.forEach((id) => {
+        if (!next.includes(id)) next.push(id);
+      });
+      if (
+        next.length === prev.length &&
+        next.every((val, idx) => val === prev[idx])
+      ) {
+        return prev;
+      }
+      return next;
+    });
+  }, [items]);
 
   const toggleSelectItem = useCallback((itemId) => {
     const strId = String(itemId);
@@ -282,6 +315,8 @@ const useCheckoutSubmit = (storeSetting) => {
         return;
       }
 
+      const effectiveContact = data.contact || userInfo?.phone || "";
+
       // Keep the old checkout flow: take details on checkout itself
       // and (if needed) complete the customer profile in the background.
       if (userInfo?.token && !isProfileComplete(userInfo)) {
@@ -290,7 +325,7 @@ const useCheckoutSubmit = (storeSetting) => {
             name:
               `${data.firstName || ""} ${data.lastName || ""}`.trim() ||
               userInfo?.name,
-            phone: data.contact,
+            phone: effectiveContact,
             address: data.address,
             city: data.city,
             country: data.country,
@@ -324,8 +359,8 @@ const useCheckoutSubmit = (storeSetting) => {
 
       const userDetails = {
         name: `${data.firstName || ""} ${data.lastName || ""}`.trim() || userInfo?.name || "A customer",
-        contact: data.contact,
-        email: data.email,
+        contact: effectiveContact,
+        email: data.email || getDisplayEmail(userInfo) || "",
         address: data.address,
         country: data.country,
         city: data.city,
@@ -387,6 +422,9 @@ const useCheckoutSubmit = (storeSetting) => {
 
       // Handle payment based on method
       switch (data.paymentMethod) {
+        case "Cashfree":
+          await handlePaymentWithCashfree(orderInfo);
+          break;
         case "RazorPay":
           await handlePaymentWithRazorpay(orderInfo);
           break;
@@ -474,6 +512,7 @@ const useCheckoutSubmit = (storeSetting) => {
       throw new Error(err.message);
     }
   };
+  handleOrderSuccessRef.current = handleOrderSuccess;
 
   const buildShiprocketPayload = (orderResponse) => {
     if (!orderResponse?.user_info || !orderResponse?.cart?.length) return null;
@@ -579,6 +618,165 @@ const useCheckoutSubmit = (storeSetting) => {
       : {};
     const orderResponse = await OrderServices.addOrder(orderInfo, headers);
     await handleOrderSuccess(orderResponse, orderInfo);
+  };
+
+  const completeCashfreeVerification = useCallback(
+    async (cfOrderId, orderInfo) => {
+      if (userInfo?.token) {
+        setToken(userInfo.token);
+      }
+      const headers = orderInfo?.checkoutRequestId
+        ? { headers: { "Idempotency-Key": orderInfo.checkoutRequestId } }
+        : {};
+      const orderResponse = await OrderServices.verifyCashfreeOrder(
+        { ...orderInfo, cfOrderId },
+        headers
+      );
+      if (typeof window !== "undefined") {
+        sessionStorage.removeItem(CASHFREE_PENDING_STORAGE_KEY);
+      }
+      await handleOrderSuccessRef.current(orderResponse, orderInfo);
+    },
+    [userInfo?.token]
+  );
+
+  // Handle redirect return from Cashfree (?cf_order_id=...)
+  useEffect(() => {
+    if (!router.isReady || !userInfo?.token) return;
+    const cfOrderId = router.query?.cf_order_id;
+    if (!cfOrderId || typeof cfOrderId !== "string") return;
+    if (verifyingCfOrderRef.current === cfOrderId) return;
+    verifyingCfOrderRef.current = cfOrderId;
+
+    const verifyOnReturn = async () => {
+      try {
+        setToken(userInfo.token);
+        setIsCheckoutSubmit(true);
+        let pendingPayload = null;
+        if (typeof window !== "undefined") {
+          const raw = sessionStorage.getItem(CASHFREE_PENDING_STORAGE_KEY);
+          if (raw) {
+            pendingPayload = JSON.parse(raw);
+          }
+        }
+
+        if (!pendingPayload?.orderInfo) {
+          notifyError("Checkout session expired. If paid, please check My Orders or contact support.");
+          router.replace("/checkout", undefined, { shallow: true });
+          setIsCheckoutSubmit(false);
+          return;
+        }
+
+        await completeCashfreeVerification(cfOrderId, pendingPayload.orderInfo);
+      } catch (err) {
+        console.error("Cashfree return verification error:", err);
+        const msg =
+          err?.response?.data?.message ||
+          err?.message ||
+          "Cashfree payment verification failed.";
+        notifyError(msg);
+        if (typeof window !== "undefined") {
+          sessionStorage.removeItem(CASHFREE_PENDING_STORAGE_KEY);
+        }
+        router.replace("/checkout", undefined, { shallow: true });
+        setIsCheckoutSubmit(false);
+      }
+    };
+
+    verifyOnReturn();
+  }, [router.isReady, router.query?.cf_order_id, userInfo?.token, completeCashfreeVerification, router]);
+
+  // Handle Cashfree Payment Gateway checkout flow
+  const handlePaymentWithCashfree = async (orderInfo) => {
+    try {
+      if (!storeSetting?.cashfree_status) {
+        notifyError("Cashfree payment gateway is not enabled.");
+        setIsCheckoutSubmit(false);
+        return;
+      }
+
+      const headers = orderInfo.checkoutRequestId
+        ? { headers: { "Idempotency-Key": orderInfo.checkoutRequestId } }
+        : {};
+
+      const sessionRes = await OrderServices.createOrderByCashfree(
+        {
+          ...orderInfo,
+          couponCode: couponInfo?.couponCode || null,
+          returnUrl:
+            typeof window !== "undefined"
+              ? `${window.location.origin}/checkout`
+              : undefined,
+        },
+        headers
+      );
+
+      if (sessionRes?.alreadyPaid && sessionRes?.order) {
+        await handleOrderSuccess(sessionRes.order, orderInfo);
+        return;
+      }
+
+      if (!sessionRes?.paymentSessionId || !sessionRes?.cfOrderId) {
+        notifyError("Failed to initialize Cashfree payment session.");
+        setIsCheckoutSubmit(false);
+        return;
+      }
+
+      if (typeof window !== "undefined") {
+        sessionStorage.setItem(
+          CASHFREE_PENDING_STORAGE_KEY,
+          JSON.stringify({
+            cfOrderId: sessionRes.cfOrderId,
+            orderInfo,
+            savedAt: Date.now(),
+          })
+        );
+      }
+
+      const cashfree = await initCashfreeInstance(
+        sessionRes.environment || storeSetting?.cashfree_env || "sandbox"
+      );
+
+      const result = await cashfree.checkout({
+        paymentSessionId: sessionRes.paymentSessionId,
+        redirectTarget: "_modal",
+      });
+
+      if (result?.error) {
+        if (typeof window !== "undefined") {
+          sessionStorage.removeItem(CASHFREE_PENDING_STORAGE_KEY);
+        }
+        notifyError(result.error.message || "Payment cancelled or failed.");
+        setIsCheckoutSubmit(false);
+        return;
+      }
+
+      if (result?.redirect) {
+        // Browser will navigate to return_url and verify via cf_order_id query param
+        return;
+      }
+
+      // Modal completed without redirect — verify server-side and create order
+      await completeCashfreeVerification(sessionRes.cfOrderId, orderInfo);
+    } catch (err) {
+      console.error("Cashfree payment error:", err);
+      const errorData = err?.response?.data;
+      if (errorData?.outOfStockItems) {
+        for (const item of errorData.outOfStockItems) {
+          await removeItemWithDB(item.id || item._id);
+          notifyError(`${item.title} is out of stock and removed from cart.`);
+        }
+        setIsCheckoutSubmit(false);
+        toggleCartDrawer();
+        return;
+      }
+      notifyError(
+        errorData?.message ||
+          err?.message ||
+          "Failed to process Cashfree payment. Please try again."
+      );
+      setIsCheckoutSubmit(false);
+    }
   };
 
   //handle razorpay payment

@@ -1,5 +1,6 @@
 //models
 const Setting = require("../models/Setting");
+const { resolveCashfreeConfig } = require("../lib/cashfree");
 
 //global setting controller
 const addGlobalSetting = async (req, res) => {
@@ -94,10 +95,15 @@ const addStoreSetting = async (req, res) => {
 const getStoreSetting = async (req, res) => {
   try {
     const storeSetting = await Setting.findOne({ name: "storeSetting" });
-    if (!storeSetting) {
-      return res.send({});
-    }
-    res.send(storeSetting.setting);
+    const rawSetting = storeSetting?.setting ? { ...storeSetting.setting } : {};
+    const cashfreeConfig = resolveCashfreeConfig(rawSetting);
+
+    // Expose Cashfree status and public mode without exposing server secrets
+    delete rawSetting.cashfree_secret_key;
+    rawSetting.cashfree_status = cashfreeConfig.enabled;
+    rawSetting.cashfree_env = cashfreeConfig.env;
+
+    res.send(rawSetting);
   } catch (err) {
     res.status(500).send({
       message: err.message,

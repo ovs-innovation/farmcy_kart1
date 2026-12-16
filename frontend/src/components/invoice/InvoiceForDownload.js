@@ -45,8 +45,7 @@ const styles = StyleSheet.create({
     lineHeight: 1.5,
   },
   table: {
-    display: "table",
-    width: "auto",
+    width: "100%",
     color: "#4b5563",
     marginRight: 0,
     marginBottom: 10,
@@ -323,8 +322,12 @@ const InvoiceForDownload = ({
   };
 
 
+  const resolvedLogo =
+    logo && typeof logo === "string" && logo.startsWith("/") && typeof window !== "undefined"
+      ? `${window.location.origin}${logo}`
+      : logo;
+
   return (
-    <>
       <Document>
         <Page size="A4" style={styles.page}>
           {/* Top Section: Logo + Company (Left), Invoice Details + Bill To + QR (Right) */}
@@ -332,9 +335,9 @@ const InvoiceForDownload = ({
             {/* Left - Logo and Company Info */}
             <View style={{ width: "34%", paddingRight: 10 }}>
               {/* Original Logo */}
-              {logo && (
+              {Boolean(resolvedLogo) && (
                 <Image
-                  src={logo}
+                  src={resolvedLogo}
                   style={{ width: 90, height: 35, marginBottom: 4, objectFit: "contain" }}
                 />
               )}
@@ -680,7 +683,6 @@ const InvoiceForDownload = ({
           
         </Page>
       </Document>
-    </>
   );
 };
 

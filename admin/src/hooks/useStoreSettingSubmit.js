@@ -15,6 +15,7 @@ const useStoreSettingSubmit = (id) => {
   const [enabledCOD, setEnabledCOD] = useState(true);
   const [enabledStripe, setEnabledStripe] = useState(true);
   const [enabledRazorPay, setEnabledRazorPay] = useState(true);
+  const [enabledCashfree, setEnabledCashfree] = useState(true);
   const [enabledFbPixel, setEnableFbPixel] = useState(true);
   const [enabledTawkChat, setEnabledTawkChat] = useState(false);
   const [enabledGoogleLogin, setEnabledGoogleLogin] = useState(true);
@@ -45,6 +46,7 @@ const useStoreSettingSubmit = (id) => {
           cod_status: enabledCOD,
           stripe_status: enabledStripe,
           razorpay_status: enabledRazorPay,
+          cashfree_status: enabledCashfree,
           stripe_key: data.stripe_key,
           stripe_secret: data.stripe_secret,
           razorpay_id: data.razorpay_id,
@@ -104,6 +106,7 @@ const useStoreSettingSubmit = (id) => {
           setEnabledCOD(res.cod_status);
           setEnabledStripe(res.stripe_status);
           setEnabledRazorPay(res.razorpay_status);
+          setEnabledCashfree(res.cashfree_status ?? true);
           setEnableFbPixel(res.fb_pixel_status);
           setEnabledTawkChat(res.tawk_chat_status);
           setEnabledGoogleLogin(res.google_login_status);
@@ -150,6 +153,8 @@ const useStoreSettingSubmit = (id) => {
     setEnabledStripe,
     enabledRazorPay,
     setEnabledRazorPay,
+    enabledCashfree,
+    setEnabledCashfree,
     enabledFbPixel,
     setEnableFbPixel,
     enabledTawkChat,

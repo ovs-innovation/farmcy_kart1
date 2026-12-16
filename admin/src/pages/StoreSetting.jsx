@@ -35,6 +35,8 @@ const StoreSetting = () => {
     setEnabledStripe,
     enabledRazorPay,
     setEnabledRazorPay,
+    enabledCashfree,
+    setEnabledCashfree,
     enabledFbPixel,
     setEnableFbPixel,
     enabledTawkChat,
@@ -90,7 +92,7 @@ const StoreSetting = () => {
             title="Payment Configuration"
             description="Manage your store's payment gateways and transaction methods."
           >
-            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6 mb-8">
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6 mb-8">
               <ToggleCard 
                 label={t("EnableCOD")}
                 info="(This is enabled by default)"
@@ -106,6 +108,12 @@ const StoreSetting = () => {
                 label="Enable RazorPay"
                 checked={enabledRazorPay}
                 onChange={setEnabledRazorPay}
+              />
+              <ToggleCard 
+                label="Enable Cashfree"
+                info="(Keys managed in server .env)"
+                checked={enabledCashfree}
+                onChange={setEnabledCashfree}
               />
             </div>
 

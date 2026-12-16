@@ -137,7 +137,16 @@ const corsOptions = {
 app.options("*", cors(corsOptions)); // include before other routes
 app.use(cors(corsOptions));
 
-app.use(express.json({ limit: "10mb" })); // Increased for review images
+app.use(
+  express.json({
+    limit: "10mb",
+    verify: (req, res, buf) => {
+      if (buf && buf.length) {
+        req.rawBody = buf.toString("utf8");
+      }
+    },
+  })
+); // Increased for review images; preserves rawBody for webhook HMAC verification
 app.use(express.urlencoded({ limit: "10mb", extended: true }));
 app.use(
   helmet({

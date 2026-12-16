@@ -9,6 +9,8 @@ const {
   createPaymentIntent,
   addRazorpayOrder,
   createOrderByRazorPay,
+  createOrderByCashfree,
+  verifyCashfreePaymentAndCreateOrder,
   sendEmailInvoiceToCustomer,
   requestRefund,
 } = require("../controller/customerOrderController");
@@ -33,6 +35,12 @@ router.post("/add/razorpay", isAuth, addRazorpayOrder);
 
 //add a order by razorpay
 router.post("/create/razorpay", isAuthOptional, createOrderByRazorPay);
+
+//create cashfree payment gateway order
+router.post("/create/cashfree", isAuth, createOrderByCashfree);
+
+//verify cashfree payment and save order
+router.post("/verify/cashfree", isAuth, verifyCashfreePaymentAndCreateOrder);
 
 //get all order by a user (must be before /:id)
 router.get("/list", isAuth, getOrderCustomer);
