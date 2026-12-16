@@ -6,7 +6,7 @@ import Cookies from "js-cookie";
 const apiBaseUrl =
   import.meta.env.VITE_APP_API_BASE_URL ||
   import.meta.env.NEXT_PUBLIC_API_BASE_URL ||
-  "http://localhost:8092/api";
+  "https://api.farmacykart.com/api";
 
 const instance = axios.create({
   baseURL: apiBaseUrl,

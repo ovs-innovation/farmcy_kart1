@@ -8,9 +8,13 @@ const sendSMS = async (to, message, variables = {}) => {
   try {
     const authKey = process.env.MSG91_AUTH_KEY;
     const templateId = process.env.MSG91_TEMPLATE_ID;
-    const senderId = process.env.MSG91_SENDER_ID || "FARMCY";
+    const senderId = process.env.MSG91_SENDER_ID || "AQUFRM";
 
     if (!authKey || !templateId) {
+      if (process.env.NODE_ENV === "production") {
+        console.error("[SMS] MSG91 credentials missing in production.");
+        return false;
+      }
       console.warn("\n==================================================");
       console.warn("📱 [SMS SANDBOX MODE] MSG91 credentials missing in .env.");
       console.warn(`👉 To: ${to}`);
@@ -75,10 +79,14 @@ const sendLoginOtpSms = async (to, otp) => {
   const senderId = process.env.MSG91_SENDER_ID || "AQUFRM";
 
   if (!authKey || !templateId) {
+    if (process.env.NODE_ENV === "production") {
+      console.error("[MSG91] Credentials missing in production.");
+      return { ok: false, error: "MSG91 credentials missing in production." };
+    }
     console.warn("\n==================================================");
     console.warn("📱 [SMS SANDBOX MODE] MSG91 credentials missing in .env.");
     console.warn(`👉 To: ${to}`);
-    console.warn(`👉 Login OTP: ${otp} (Default dev fallback: 1234)`);
+    console.warn(`👉 Login OTP: ${otp}`);
     console.warn(`👉 Valid for: 10 minutes`);
     console.warn("==================================================\n");
     return { ok: true, channel: "sandbox", simulated: true };

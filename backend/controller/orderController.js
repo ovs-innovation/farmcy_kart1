@@ -105,7 +105,7 @@ const getAllOrders = async (req, res) => {
     const totalDoc = await Order.countDocuments(queryObject);
     const orders = await Order.find(queryObject)
       .select(
-        "_id invoice paymentMethod subTotal total user_info user cart discount shippingCost status createdAt updatedAt shiprocket"
+        "_id invoice paymentMethod paymentStatus paidAt paymentCollectedAt subTotal total user_info user cart discount shippingCost status createdAt updatedAt shiprocket"
       )
       .sort({ createdAt: -1 })
       .skip(skip)
@@ -245,6 +245,9 @@ const getOrderById = async (req, res) => {
     // console.log("getOrderById");
 
     const order = await Order.findById(req.params.id);
+    if (!order) {
+      return res.status(404).send({ message: "Order not found" });
+    }
     
     // Populate brand names in cart items
     if (order && order.cart && order.cart.length > 0) {

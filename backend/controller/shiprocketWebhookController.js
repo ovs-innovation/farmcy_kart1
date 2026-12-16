@@ -18,8 +18,8 @@ const handleShiprocketWebhook = async (req, res) => {
       ""
     ).toString().replace(/^Bearer\s+/i, "").trim();
 
-    if (webhookToken && incomingToken && incomingToken !== webhookToken) {
-      console.warn("Shiprocket Webhook: Unauthorized access attempt with invalid token.");
+    if (webhookToken && incomingToken !== webhookToken) {
+      console.warn("Shiprocket Webhook: Unauthorized access attempt with missing or invalid token.");
       return res.status(401).send({ message: "Unauthorized: Invalid API Key" });
     }
 

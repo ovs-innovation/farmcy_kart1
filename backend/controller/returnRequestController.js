@@ -1,6 +1,7 @@
 const ReturnRequest = require("../models/ReturnRequest");
 const Order = require("../models/Order");
 const Setting = require("../models/Setting");
+const { resolveActiveAdmin } = require("../config/auth");
 const { dispatchCampaign } = require("../lib/notification-dispatch");
 const { sendRefundCompletedNotifications } = require("../lib/order-refund-notifications");
 const { sendReturnRequestSubmittedEmail } = require("../lib/return-request-notifications");
@@ -253,8 +254,12 @@ exports.getReturnRequestById = async (req, res) => {
     const requestUserId =
       request.user?._id?.toString?.() || String(request.user);
 
-    if (req.user.role === "customer" && requestUserId !== req.user._id.toString()) {
-      return res.status(403).json({ message: "Access denied" });
+    const isOwner = String(requestUserId) === String(req.user?._id);
+    if (!isOwner) {
+      const admin = await resolveActiveAdmin(req.user);
+      if (!admin) {
+        return res.status(403).json({ message: "Access denied" });
+      }
     }
 
     res.status(200).json(request);

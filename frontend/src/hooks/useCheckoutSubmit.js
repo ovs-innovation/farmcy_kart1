@@ -587,7 +587,11 @@ const useCheckoutSubmit = (storeSetting) => {
       shipping_email: orderResponse.shippingEmail || email,
       shipping_phone: orderResponse.shippingPhone || contact,
       order_items: orderItems,
-      payment_method: orderResponse.paymentMethod === "Cash" ? "COD" : "Prepaid",
+      payment_method: ["cash", "cod"].includes(
+        String(orderResponse.paymentMethod || "").toLowerCase()
+      )
+        ? "COD"
+        : "Prepaid",
       shipping_charges: Number(orderResponse.shippingCost || 0),
       giftwrap_charges: orderResponse.giftwrap_charges || "",
       transaction_charges: orderResponse.transaction_charges || "",

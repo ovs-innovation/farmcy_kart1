@@ -1,4 +1,11 @@
 const addStaffEmailBody = (option) => {
+  const adminBaseUrl = (
+    process.env.ADMIN_URL || "https://admin.farmacykart.com"
+  ).replace(/\/+$/, "");
+  const displayName =
+    typeof option?.name === "object" && option.name !== null
+      ? option.name.en || Object.values(option.name)[0] || "Team Member"
+      : option?.name || "Team Member";
   return `
   <html
   xmlns='http://www.w3.org/1999/xhtml'
@@ -205,24 +212,20 @@ const addStaffEmailBody = (option) => {
                             style='font-size:15px;text-align:left;direction:ltr;display:inline-block;vertical-align:top;width:100%;background:#ffffff;background-color:#ffffff'
                           >
                             <!--start email_template -->
- <h2>Hello ${option.name}</h2>
+ <h2>Hello ${displayName}</h2>
     <p>A request has been received to add you as ${
       option.role === "Admin" ? "an" : "a"
     } <strong>${
     option.role
-  }</strong> in <span style="text-transform: capitalize;"><strong>${
-    option.cname
-  }</strong></span>  company. </p>
+  }</strong> in <strong>${
+    option.shop_name || "Farmacykart"
+  }</strong>. </p>
 
-      <p style="margin-bottom:30px;">First reset your password by click on the below Reset Password button. After that, you can log in to the account by clicking on the below Login button.</p>
+      <p style="margin-bottom:30px;">You can sign in to the admin panel or use Forgot Password to set a new password at any time.</p>
 
 
 
-      <a href=https://${option.cname}.app-dev.dashter.com/reset-password/${
-    option.token
-  }  style="background:#3b82f6;color:white;border:1px solid #3b82f6; padding: 10px 15px; margin-right: 20px; border-radius: 4px; text-decoration:none;">Reset Password </a>  <a href="https://${
-    option.cname
-  }.app-dev.dashter.com/login"  style="background:#22c55e;color:white;border:1px solid #22c55e; padding: 10px 15px; border-radius: 4px; text-decoration:none;">Login </a>
+      <a href="${adminBaseUrl}/forgot-password" style="background:#3b82f6;color:white;border:1px solid #3b82f6; padding: 10px 15px; margin-right: 20px; border-radius: 4px; text-decoration:none;">Set / Reset Password </a>  <a href="${adminBaseUrl}/login" style="background:#22c55e;color:white;border:1px solid #22c55e; padding: 10px 15px; border-radius: 4px; text-decoration:none;">Login </a>
 
       
       <p style="margin-top: 35px;">If you did not initiate this request, please contact us immediately at ${option.contact_email}</p>

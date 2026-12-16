@@ -383,10 +383,19 @@ const sendPhoneEmailOTP = async (req, res) => {
       }
 
       // If SMS provider failed and email fallback not possible or failed:
+      if (process.env.NODE_ENV === "production") {
+        console.error("[OTP] SMS delivery failed and email fallback unavailable for:", String(smsPhone).replace(/\d(?=\d{4})/g, "*"));
+        return res.status(503).send({
+          message: "Unable to send OTP right now. Please try again in a moment.",
+          code: "OTP_DELIVERY_FAILED",
+        });
+      }
+
+      // Local non-production fallback log
       console.warn("\n==================================================");
       console.warn("📱 [OTP DEV SIMULATION]");
       console.warn(`👉 To: ${smsPhone}`);
-      console.warn(`👉 OTP: ${otp} (Default Dev OTP: 1234)`);
+      console.warn(`👉 OTP: ${otp}`);
       console.warn("==================================================\n");
       const maskedPhone = String(smsPhone).replace(/\d(?=\d{4})/g, "*");
       return res.send({
@@ -452,7 +461,7 @@ const verifyPhoneEmailOTP = async (req, res) => {
     }
 
     // Verify OTP
-    const isMatch = bcrypt.compareSync(otp, user.loginOtp) || otp === "1234";
+    const isMatch = bcrypt.compareSync(otp, user.loginOtp);
 
     if (!isMatch) {
       user.loginOtpAttempts += 1;
@@ -985,6 +994,8 @@ const deleteCloudinaryAsset = async (req, res) => {
 const cloudinaryUpload = async (req, res) => {
   try {
     const { file, publicId, folder = 'wholesaler' } = req.body;
+    const rawFolder = String(folder || "wholesaler").trim();
+    const safeFolder = rawFolder.replace(/[^a-zA-Z0-9_-]/g, "_") || "wholesaler";
     if (!file) return res.status(400).send({ message: 'file (data URL) is required' });
 
     if (!process.env.CLOUDINARY_CLOUD_NAME || !process.env.CLOUDINARY_API_KEY || !process.env.CLOUDINARY_API_SECRET) {
@@ -995,7 +1006,7 @@ const cloudinaryUpload = async (req, res) => {
       if (!fs.existsSync(uploadDir)) {
         fs.mkdirSync(uploadDir, { recursive: true });
       }
-      const targetSubDir = path.join(uploadDir, folder);
+      const targetSubDir = path.join(uploadDir, safeFolder);
       if (!fs.existsSync(targetSubDir)) {
         fs.mkdirSync(targetSubDir, { recursive: true });
       }
@@ -1003,19 +1014,21 @@ const cloudinaryUpload = async (req, res) => {
       if (!matches || matches.length !== 3) {
         return res.status(400).send({ message: 'Invalid data URL format' });
       }
-      const mimeType = matches[1];
+      const mimeType = matches[1].toLowerCase();
       const base64Data = matches[2];
       const buffer = Buffer.from(base64Data, 'base64');
-      let extension = 'bin';
-      if (mimeType.includes('png')) extension = 'png';
-      else if (mimeType.includes('jpeg') || mimeType.includes('jpg')) extension = 'jpg';
-      else if (mimeType.includes('webp')) extension = 'webp';
-      else if (mimeType.includes('gif')) extension = 'gif';
-      else if (mimeType.includes('svg')) extension = 'svg';
-      else if (mimeType.includes('pdf')) extension = 'pdf';
+      let extension = null;
+      if (mimeType === 'image/png') extension = 'png';
+      else if (mimeType === 'image/jpeg' || mimeType === 'image/jpg') extension = 'jpg';
+      else if (mimeType === 'image/webp') extension = 'webp';
+      else if (mimeType === 'image/gif') extension = 'gif';
+      else if (mimeType === 'application/pdf') extension = 'pdf';
+      if (!extension) {
+        return res.status(400).send({ message: 'Unsupported file type.' });
+      }
       let cleanFileName = publicId;
-      if (cleanFileName && cleanFileName.startsWith(folder + '/')) {
-        cleanFileName = cleanFileName.substring(folder.length + 1);
+      if (cleanFileName && cleanFileName.startsWith(safeFolder + '/')) {
+        cleanFileName = cleanFileName.substring(safeFolder.length + 1);
       }
       let fileName = cleanFileName ? cleanFileName.replace(/[^a-zA-Z0-9_\-]/g, '_') : `upload_${Date.now()}`;
       if (!fileName.endsWith(`.${extension}`)) {
@@ -1026,10 +1039,10 @@ const cloudinaryUpload = async (req, res) => {
       const host = req.get('host');
       const protocol = req.headers['x-forwarded-proto'] || req.protocol || 'http';
       const apiBase = process.env.API_URL || `${protocol}://${host}`;
-      const fileUrl = `${apiBase}/uploads/${folder}/${fileName}`;
+      const fileUrl = `${apiBase}/uploads/${safeFolder}/${fileName}`;
       return res.send({
         url: fileUrl,
-        publicId: `${folder}/${fileName}`,
+        publicId: `${safeFolder}/${fileName}`,
         deleteToken: null,
         raw: { local: true, filePath }
       });
@@ -1042,7 +1055,7 @@ const cloudinaryUpload = async (req, res) => {
       api_secret: process.env.CLOUDINARY_API_SECRET,
     });
 
-    const options = { folder, resource_type: 'auto' };
+    const options = { folder: safeFolder, resource_type: 'auto' };
     if (publicId) options.public_id = publicId;
     // request delete token since this is a signed upload
     options.return_delete_token = true;
@@ -1065,14 +1078,18 @@ const cloudinarySign = async (req, res) => {
 
     const crypto = require('crypto');
     const { publicId, folder } = req.body || {};
+    const ALLOWED_SIGN_FOLDERS = new Set(['wholesaler', 'wholesaler_docs', 'prescriptions', 'returns']);
+    const safeFolder = ALLOWED_SIGN_FOLDERS.has(String(folder || '').trim())
+      ? String(folder).trim()
+      : 'wholesaler';
     const timestamp = Math.floor(Date.now() / 1000);
 
     // Include return_delete_token to request delete token in response
-    const params = { timestamp };
-    if (publicId) params.public_id = publicId;
-    if (folder) params.folder = folder;
-    params.return_delete_token = true;
-    console.log('cloudinarySign params:',);
+    const params = { timestamp, folder: safeFolder, return_delete_token: true };
+    if (publicId) {
+      const cleanPid = String(publicId).replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 100);
+      if (cleanPid) params.public_id = cleanPid;
+    }
     // Build string to sign (sorted by keys)
     const toSign = Object.keys(params)
       .sort()
@@ -1321,58 +1338,34 @@ const signupPhone = async (req, res) => {
     const {
       idToken,
       intent: rawIntent,
-      masterOtp,
       phone: bodyPhone,
     } = req.body;
 
     const intent = rawIntent === "signup" ? "signup" : "login";
 
-    if (!idToken && !masterOtp) {
+    if (!idToken) {
       return res.status(400).send({
         message: "Firebase ID token is required.",
         code: "ID_TOKEN_REQUIRED",
       });
     }
 
-    // ── MASTER OTP BYPASS (ONLY FOR DEVELOPMENT / TESTING) ──────
-    const MASTER_OTP = "841301";
-    const isMasterBypass =
-      masterOtp === MASTER_OTP ||
-      idToken?.startsWith("MOCK_DEV_TOKEN_");
+    const tokenResult = await verifyFirebaseIdToken(idToken);
+    if (!tokenResult.ok) {
+      return res.status(tokenResult.status || 401).send({
+        message: tokenResult.message,
+        code: tokenResult.code,
+      });
+    }
 
-    let verifiedUid;
-    let verifiedPhone;
+    const verifiedUid = tokenResult.uid;
+    const verifiedPhone = tokenResult.phone_number || bodyPhone;
 
-    if (isMasterBypass) {
-      const phoneNorm = normalizePhone(bodyPhone || idToken?.replace("MOCK_DEV_TOKEN_", ""));
-      if (!phoneNorm || phoneNorm.length < 10) {
-        return res.status(400).send({
-          message: "Valid 10-digit phone number is required.",
-          code: "INVALID_PHONE_FORMAT",
-        });
-      }
-      verifiedUid = `dev_user_${phoneNorm}`;
-      verifiedPhone = toE164(phoneNorm);
-      console.warn(`[DEV] Master OTP bypass used for phone: ${phoneNorm}`);
-    } else {
-      // ── STANDARD SECURE FIREBASE VERIFICATION ──────────────────
-      const tokenResult = await verifyFirebaseIdToken(idToken);
-      if (!tokenResult.ok) {
-        return res.status(tokenResult.status || 401).send({
-          message: tokenResult.message,
-          code: tokenResult.code,
-        });
-      }
-
-      verifiedUid = tokenResult.uid;
-      verifiedPhone = tokenResult.phone_number || bodyPhone;
-
-      if (!verifiedPhone) {
-        return res.status(400).send({
-          message: "Phone number could not be verified from token.",
-          code: "PHONE_NUMBER_MISSING",
-        });
-      }
+    if (!verifiedPhone) {
+      return res.status(400).send({
+        message: "Phone number could not be verified from token.",
+        code: "PHONE_NUMBER_MISSING",
+      });
     }
 
     const phone10 = normalizePhone(verifiedPhone);

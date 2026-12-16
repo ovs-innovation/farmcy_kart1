@@ -119,13 +119,17 @@ const allowedOrigins = process.env.FRONTEND_URL
     "*",
   ];
 
+const normalizedAllowedOrigins = new Set(
+  allowedOrigins.map((o) => String(o).trim().replace(/\/+$/, ""))
+);
+
 const corsOptions = {
   origin: function (origin, callback) {
-    if (
-      !origin ||
-      allowedOrigins.includes("*") ||
-      allowedOrigins.some((o) => origin.startsWith(o))
-    ) {
+    if (!origin || normalizedAllowedOrigins.has("*")) {
+      return callback(null, true);
+    }
+    const normalizedOrigin = String(origin).trim().replace(/\/+$/, "");
+    if (normalizedAllowedOrigins.has(normalizedOrigin)) {
       callback(null, true);
     } else {
       callback(new Error("Not allowed by CORS"));
@@ -164,10 +168,14 @@ app.get("/", (req, res) => {
 // Example: http://localhost:8090/o/69819e2bff190a2118afe968  ->  http://localhost:3000/order/69819e2bff190a2118afe968
 
 app.get("/o/:id", (req, res) => {
+  const defaultStoreUrl =
+    process.env.NODE_ENV === "production"
+      ? "https://farmacykart.com"
+      : "http://localhost:3000";
   const frontendBaseUrl = (
     process.env.FRONTEND_URL ||
     process.env.STORE_URL ||
-    "http://localhost:3000"
+    defaultStoreUrl
   )
     .split(",")[0]
     .trim()

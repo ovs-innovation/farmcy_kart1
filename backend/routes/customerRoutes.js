@@ -79,8 +79,8 @@ router.post("/wholesaler", isAuth, isAdmin, createWholesaler);
 // Delete uploaded Cloudinary asset
 router.post("/cloudinary-delete", isAuth, deleteCloudinaryAsset);
 
-// Server-side cloudinary upload endpoint (accepts data URL)
-router.post("/cloudinary-upload", async (req, res) => {
+// Server-side cloudinary upload endpoint (admin panel image uploader)
+router.post("/cloudinary-upload", isAuth, isAdmin, async (req, res) => {
   // delegate to controller
   try {
     const controller = require('../controller/customerController');

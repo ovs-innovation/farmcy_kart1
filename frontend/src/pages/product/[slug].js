@@ -1104,7 +1104,7 @@ const ProductScreen = ({ product, attributes, relatedProducts }) => {
     const urlToShare =
       (typeof window !== "undefined" && window.location.href) ||
       shareUrl ||
-      `https://Farmacykart-store-nine.vercel.app/product/${router.query.slug}`;
+      `${(process.env.NEXT_PUBLIC_STORE_DOMAIN || "https://farmacykart.com").replace(/\/+$/, "")}/product/${router.query.slug}`;
 
     try {
       if (typeof navigator !== "undefined" && navigator.share) {
@@ -1610,7 +1610,7 @@ const ProductScreen = ({ product, attributes, relatedProducts }) => {
                                     shareUrl ||
                                     (typeof window !== "undefined"
                                       ? window.location.href
-                                      : `https://Farmacykart-store-nine.vercel.app/product/${router.query.slug}`)
+                                      : `${(process.env.NEXT_PUBLIC_STORE_DOMAIN || "https://farmacykart.com").replace(/\/+$/, "")}/product/${router.query.slug}`)
                                   }
                                   quote=""
                                 >
@@ -1623,7 +1623,7 @@ const ProductScreen = ({ product, attributes, relatedProducts }) => {
                                     shareUrl ||
                                     (typeof window !== "undefined"
                                       ? window.location.href
-                                      : `https://Farmacykart-store-nine.vercel.app/product/${router.query.slug}`)
+                                      : `${(process.env.NEXT_PUBLIC_STORE_DOMAIN || "https://farmacykart.com").replace(/\/+$/, "")}/product/${router.query.slug}`)
                                   }
                                   quote=""
                                 >
@@ -1636,7 +1636,7 @@ const ProductScreen = ({ product, attributes, relatedProducts }) => {
                                     shareUrl ||
                                     (typeof window !== "undefined"
                                       ? window.location.href
-                                      : `https://Farmacykart-store-nine.vercel.app/product/${router.query.slug}`)
+                                      : `${(process.env.NEXT_PUBLIC_STORE_DOMAIN || "https://farmacykart.com").replace(/\/+$/, "")}/product/${router.query.slug}`)
                                   }`}
                                   target="_blank"
                                   rel="noopener noreferrer"
@@ -1652,7 +1652,7 @@ const ProductScreen = ({ product, attributes, relatedProducts }) => {
                                     shareUrl ||
                                     (typeof window !== "undefined"
                                       ? window.location.href
-                                      : `https://Farmacykart-store-nine.vercel.app/product/${router.query.slug}`)
+                                      : `${(process.env.NEXT_PUBLIC_STORE_DOMAIN || "https://farmacykart.com").replace(/\/+$/, "")}/product/${router.query.slug}`)
                                   }
                                   quote=""
                                 >
@@ -1665,7 +1665,7 @@ const ProductScreen = ({ product, attributes, relatedProducts }) => {
                                     shareUrl ||
                                     (typeof window !== "undefined"
                                       ? window.location.href
-                                      : `https://Farmacykart-store-nine.vercel.app/product/${router.query.slug}`)
+                                      : `${(process.env.NEXT_PUBLIC_STORE_DOMAIN || "https://farmacykart.com").replace(/\/+$/, "")}/product/${router.query.slug}`)
                                   }
                                   quote=""
                                 >

@@ -117,6 +117,12 @@ const getStoreSetting = async (req, res) => {
     const adminCaller = await isAdminRequest(req);
     delete rawSetting.cashfree_secret_key;
     if (!adminCaller) {
+      rawSetting.razorpay_status = Boolean(
+        rawSetting.razorpay_status && rawSetting.razorpay_id && rawSetting.razorpay_secret
+      );
+      rawSetting.stripe_status = Boolean(
+        rawSetting.stripe_status && (rawSetting.stripe_key || rawSetting.stripe_secret)
+      );
       delete rawSetting.razorpay_secret;
       delete rawSetting.stripe_secret;
     }
