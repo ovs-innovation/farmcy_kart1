@@ -26,6 +26,7 @@ const Page404 = lazy(() => import("@/pages/404"));
 const ComingSoon = lazy(() => import("@/pages/ComingSoon"));
 const NewSale = lazy(() => import("@/pages/NewSale"));
 const EditProfile = lazy(() => import("@/pages/EditProfile"));
+const ChangePassword = lazy(() => import("@/pages/ChangePassword"));
 const Languages = lazy(() => import("@/pages/Languages"));
 const Currencies = lazy(() => import("@/pages/Currencies"));
 const Setting = lazy(() => import("@/pages/Setting"));
@@ -286,6 +287,10 @@ const routes = [
     component: EditProfile,
   },
   {
+    path: "/change-password",
+    component: ChangePassword,
+  },
+  {
     path: "/notifications",
     component: Notifications,
   },
@@ -315,6 +320,7 @@ const routeAccessList = [
   { label: "Product Details", value: "product" },
   { label: "Order Invoice", value: "order" },
   { label: "Edit Profile", value: "edit-profile" },
+  { label: "Change Password", value: "change-password" },
   {
     label: "Customer Order",
     value: "customer-order",

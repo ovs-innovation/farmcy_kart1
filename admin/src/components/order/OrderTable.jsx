@@ -135,9 +135,24 @@ const OrderTable = ({ orders, visibleColumns = {} }) => {
 
             {columns.method && (
               <TableCell className="whitespace-nowrap">
-                <span className="text-sm font-semibold">
-                  {order?.paymentMethod}
-                </span>
+                <div className="flex flex-col items-start gap-1">
+                  <span className="text-sm font-semibold">
+                    {order?.paymentMethod}
+                  </span>
+                  {order?.paymentStatus && (
+                    <span
+                      className={`inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-semibold ${
+                        order.paymentStatus === "Paid"
+                          ? "bg-emerald-100 text-emerald-700 dark:bg-emerald-900/40 dark:text-emerald-300"
+                          : order.paymentStatus === "Failed"
+                            ? "bg-red-100 text-red-700 dark:bg-red-900/40 dark:text-red-300"
+                            : "bg-amber-100 text-amber-700 dark:bg-amber-900/40 dark:text-amber-300"
+                      }`}
+                    >
+                      Payment: {order.paymentStatus}
+                    </span>
+                  )}
+                </div>
               </TableCell>
             )}
 

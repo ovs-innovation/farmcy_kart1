@@ -545,8 +545,11 @@ const getDashboardRecentOrder = async (req, res) => {
     const queryObject = {};
 
     queryObject.$or = [
+      { status: { $regex: `Order Placed`, $options: "i" } },
       { status: { $regex: `Pending`, $options: "i" } },
+      { status: { $regex: `Accepted`, $options: "i" } },
       { status: { $regex: `Processing`, $options: "i" } },
+      { status: { $regex: `Order On The Way`, $options: "i" } },
       { status: { $regex: `Delivered`, $options: "i" } },
       { status: { $regex: `Cancel`, $options: "i" } },
     ];

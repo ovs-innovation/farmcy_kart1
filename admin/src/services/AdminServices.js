@@ -17,6 +17,10 @@ const AdminServices = {
     return requests.put("/admin/reset-password", body);
   },
 
+  changePassword: async (body) => {
+    return requests.post("/admin/change-password", body);
+  },
+
   signUpWithProvider: async (body) => {
     return requests.post("/admin/signup", body);
   },

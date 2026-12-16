@@ -96,7 +96,13 @@ const loginAdmin = async (req, res) => {
 };
 
 const forgetPassword = async (req, res) => {
-  const isAdded = await Admin.findOne({ email: req.body.verifyEmail });
+  const targetEmail = typeof req.body?.verifyEmail === "string" ? req.body.verifyEmail.trim() : "";
+  if (!targetEmail) {
+    return res.status(400).send({
+      message: "Please enter a valid admin email address.",
+    });
+  }
+  const isAdded = await Admin.findOne({ email: targetEmail });
   if (!isAdded) {
     return res.status(404).send({
       message: "Admin/Staff Not found with this email!",
@@ -107,18 +113,19 @@ const forgetPassword = async (req, res) => {
 
     const option = {
       name: isAdded.name,
-      email: req.body.verifyEmail,
+      email: targetEmail,
       contact_email: globalSetting?.setting?.email || "support@Farmacykart.com",
       token: token,
       shop_name: globalSetting?.setting?.shop_name || "Farmacykart",
+      isAdmin: true,
     };
 
     const { html, text } = simpleResetPasswordEmail({
       ...option,
-      email: req.body.verifyEmail,
+      email: targetEmail,
     });
     const body = {
-      to: `${req.body.verifyEmail}`,
+      to: `${targetEmail}`,
       subject: "Farmacykart admin password reset",
       html,
       text,
@@ -129,9 +136,43 @@ const forgetPassword = async (req, res) => {
       await sendEmail(body);
       res.send({ message });
     } catch (emailErr) {
-      console.error("Email send failed (non-blocking):", emailErr.message || emailErr);
-      res.status(200).send({ message, emailError: emailErr.message || String(emailErr) });
+      console.error("Email send failed:", emailErr.message || emailErr);
+      res.status(500).send({
+        message: "Failed to send password reset email. Check server email/SMTP settings.",
+      });
     }
+  }
+};
+
+const changePassword = async (req, res) => {
+  try {
+    const adminId = req.admin?._id || req.user?._id;
+    const { currentPassword, newPassword } = req.body || {};
+
+    if (!currentPassword || typeof currentPassword !== "string") {
+      return res.status(400).send({ message: "Current password is required." });
+    }
+    if (!newPassword || typeof newPassword !== "string" || newPassword.length < 8) {
+      return res.status(400).send({
+        message: "New password must be at least 8 characters.",
+      });
+    }
+
+    const admin = await Admin.findById(adminId);
+    if (!admin) {
+      return res.status(404).send({ message: "Admin account not found." });
+    }
+
+    if (!admin.password || !bcrypt.compareSync(currentPassword, admin.password)) {
+      return res.status(401).send({ message: "Current password is incorrect." });
+    }
+
+    admin.password = bcrypt.hashSync(newPassword);
+    await admin.save();
+
+    return res.send({ message: "Admin password updated successfully!" });
+  } catch (err) {
+    return res.status(500).send({ message: err.message });
   }
 };
 
@@ -382,6 +423,7 @@ module.exports = {
   loginAdmin,
   forgetPassword,
   resetPassword,
+  changePassword,
   addStaff,
   getAllStaff,
   getStaffById,

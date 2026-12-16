@@ -7,6 +7,12 @@ const storeBaseUrl = () =>
     `https://${getBrandDomain()}`
   ).replace(/\/+$/, "");
 
+const adminBaseUrl = () =>
+  (
+    process.env.ADMIN_URL ||
+    "https://admin.farmacykart.com"
+  ).replace(/\/+$/, "");
+
 const emailFooter = (shop) => {
   const support = getSupportEmail();
   const site = storeBaseUrl();
@@ -100,7 +106,9 @@ If you did not create an account, ignore this email.${footerText(shop)}`;
 
 const simpleResetPasswordEmail = (option) => {
   const shop = option.shop_name || "Farmacykart";
-  const link = `${storeBaseUrl()}/auth/forget-password/${option.token}`;
+  const link = option.isAdmin
+    ? `${adminBaseUrl()}/reset-password/${option.token}`
+    : `${storeBaseUrl()}/auth/forget-password/${option.token}`;
 
   const text = `Hello,
 

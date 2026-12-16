@@ -6,6 +6,7 @@ const {
   loginAdmin,
   forgetPassword,
   resetPassword,
+  changePassword,
   addStaff,
   getAllStaff,
   getStaffById,
@@ -27,6 +28,9 @@ router.put("/forget-password", passwordVerificationLimit, forgetPassword);
 
 //reset-password
 router.put("/reset-password", resetPassword);
+
+//change authenticated admin password
+router.post("/change-password", isAuth, isAdmin, changePassword);
 
 //add a staff
 router.post("/add", isAuth, isAdmin, addStaff);
